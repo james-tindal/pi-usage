@@ -460,10 +460,13 @@ function paceColor(pace: number): string {
   return `#${from.map((c, i) => Math.round(c + (to[i] - c) * t).toString(16).padStart(2, "0")).join("")}`;
 }
 
-/** The largest unit of a duration: 2d, 3 (hours, no unit), 45m or 30s. */
-function oneUnit(seconds: number): string {
+/**
+ * The largest unit of a duration: 2d, 3h or 3 (hours without a unit when
+ * `bareHours`), 45m or 30s.
+ */
+function oneUnit(seconds: number, bareHours: boolean): string {
   if (seconds >= 86_400) return `${Math.floor(seconds / 86_400)}d`;
-  if (seconds >= 3_600) return `${Math.floor(seconds / 3_600)}`;
+  if (seconds >= 3_600) return bareHours ? `${Math.floor(seconds / 3_600)}` : `${Math.floor(seconds / 3_600)}h`;
   if (seconds >= 60) return `${Math.floor(seconds / 60)}m`;
   return `${Math.max(0, Math.floor(seconds))}s`;
 }
@@ -527,7 +530,7 @@ function renderFooter(report: QuotaReport, theme: Theme): string {
           return `${theme.fg("dim", `${tag}:`)}${theme.fg("dim", "?")}`;
         }
         const value = used >= 100 ? "☠️" : `${pace}`;
-        return `${theme.fg("dim", `${oneUnit(window.resetsInSec)}/${tag}:`)}${paint(paceColor(pace), value)}`;
+        return `${theme.fg("dim", `${oneUnit(window.resetsInSec, tag === "5h")}/${tag}:`)}${paint(paceColor(pace), value)}`;
       });
 
       return `${name} ${limits.join(" ")}`;
