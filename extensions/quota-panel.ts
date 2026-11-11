@@ -460,10 +460,10 @@ function paceColor(pace: number): string {
   return `#${from.map((c, i) => Math.round(c + (to[i] - c) * t).toString(16).padStart(2, "0")).join("")}`;
 }
 
-/** The largest unit of a duration: 2d, 3h, 45m or 30s. */
+/** The largest unit of a duration: 2d, 3 (hours, no unit), 45m or 30s. */
 function oneUnit(seconds: number): string {
   if (seconds >= 86_400) return `${Math.floor(seconds / 86_400)}d`;
-  if (seconds >= 3_600) return `${Math.floor(seconds / 3_600)}h`;
+  if (seconds >= 3_600) return `${Math.floor(seconds / 3_600)}`;
   if (seconds >= 60) return `${Math.floor(seconds / 60)}m`;
   return `${Math.max(0, Math.floor(seconds))}s`;
 }
@@ -472,7 +472,7 @@ function oneUnit(seconds: number): string {
  * The footer row. Each limit shows its time to reset, then its signed pace, or a
  * skull at 100% used. Each provider name takes its worst limit's colour.
  *
- *   Claude 1/5H:36 30m/W:51   Codex 4h/5H:49 2d/W:☠️
+ *   Claude 1/5h:36 30m/w:51   Codex 4/5h:49 2d/w:☠️
  */
 function renderFooter(report: QuotaReport, theme: Theme): string {
   const active = firstPerFamily(report.providers.filter((provider) => provider.notConfigured !== true));
@@ -484,12 +484,12 @@ function renderFooter(report: QuotaReport, theme: Theme): string {
         {
           provider,
           name: "Agy",
-          limits: [{ tag: "5H", window: provider.windows.find((window) => window.id === "gemini-5h" || (/gemini/i.test(window.id) && isFiveHour(window))) ?? null }],
+          limits: [{ tag: "5h", window: provider.windows.find((window) => window.id === "gemini-5h" || (/gemini/i.test(window.id) && isFiveHour(window))) ?? null }],
         },
         {
           provider,
           name: "Agy C/G",
-          limits: [{ tag: "5H", window: provider.windows.find((window) => window.id === "claude-gpt-5h" || (/(claude|gpt|3p)/i.test(window.id) && isFiveHour(window))) ?? null }],
+          limits: [{ tag: "5h", window: provider.windows.find((window) => window.id === "claude-gpt-5h" || (/(claude|gpt|3p)/i.test(window.id) && isFiveHour(window))) ?? null }],
         },
       ];
     }
@@ -499,8 +499,8 @@ function renderFooter(report: QuotaReport, theme: Theme): string {
         provider,
         name: SHORT_NAME[provider.family] ?? provider.family,
         limits: [
-          { tag: "5H", window: provider.windows.find(isFiveHour) ?? null },
-          ...(weekly ? [{ tag: "W", window: weekly }] : []),
+          { tag: "5h", window: provider.windows.find(isFiveHour) ?? null },
+          ...(weekly ? [{ tag: "w", window: weekly }] : []),
         ],
       },
     ];
