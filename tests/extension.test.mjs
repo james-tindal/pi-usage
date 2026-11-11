@@ -2294,7 +2294,7 @@ test("subcommands toggle the line, the panel, the footer and hide everything", a
   assert.equal(renderWidget(harness.widgets.at(-1)).length, 7);
 
   await usage.definition.handler("status", harness.ctx);
-  assert.match(plain(harness.statuses.at(-1)), /Claude:○ 4%/);
+  assert.match(plain(harness.statuses.at(-1)), /Claude 5H:10 W:46/);
 
   await usage.definition.handler("nostatus", harness.ctx);
   assert.equal(harness.statuses.at(-1), undefined);

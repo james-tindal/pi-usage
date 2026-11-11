@@ -429,6 +429,110 @@ function renderLine(report: QuotaReport, theme: Theme): string {
   return tokens.join("  ");
 }
 
+/** Window lengths for windows that do not report their own. */
+const WINDOW_SECONDS: Record<string, number> = { "5h": 18_000, weekly: 604_800 };
+
+function isWeekly(window: QuotaWindow): boolean {
+  return /weekly|week|7d/i.test(window.id);
+}
+
+/**
+ * Hotness 0 (cool) to 99 (hot): 49.5 ÷ (remaining % ÷ time left %). 50 means the
+ * limit lasts exactly until reset. A limit at 100% used is always 99.
+ */
+function hotnessOf(window: QuotaWindow): number | null {
+  const used = usedOf(window);
+  const seconds = window.windowSeconds ?? WINDOW_SECONDS[window.id] ?? null;
+  if (used === null || window.resetsInSec === null || seconds === null) return null;
+  if (used >= 100) return 99;
+  const timeLeft = (Math.max(window.resetsInSec, 0) / seconds) * 100;
+  const ratio = (100 - used) / Math.max(timeLeft, 0.001);
+  return Math.min(99, Math.round(49.5 / ratio));
+}
+
+/** Green (0) to amber (50) to red (99), blended continuously. */
+function hotnessColor(score: number): string {
+  const green = [0x3f, 0xb9, 0x50];
+  const amber = [0xd2, 0x99, 0x22];
+  const red = [0xf8, 0x51, 0x49];
+  const [from, to, t] = score <= 50 ? [green, amber, score / 50] : [amber, red, (score - 50) / 49];
+  return `#${from.map((c, i) => Math.round(c + (to[i] - c) * t).toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** The largest unit of a duration: 2d, 3h, 45m or 30s. */
+function oneUnit(seconds: number): string {
+  if (seconds >= 86_400) return `${Math.floor(seconds / 86_400)}d`;
+  if (seconds >= 3_600) return `${Math.floor(seconds / 3_600)}h`;
+  if (seconds >= 60) return `${Math.floor(seconds / 60)}m`;
+  return `${Math.max(0, Math.floor(seconds))}s`;
+}
+
+/**
+ * The footer row. Each limit shows its hotness, the time to reset once it passes
+ * 90, or a skull at 100% used. Each provider name takes its hottest limit's colour.
+ *
+ *   Claude 5H:12 W:40   Codex 5H:95 2h W:☠️
+ */
+function renderFooter(report: QuotaReport, theme: Theme): string {
+  const active = firstPerFamily(report.providers.filter((provider) => provider.notConfigured !== true));
+  if (active.length === 0) return theme.fg("dim", "quota: no providers configured in Pi");
+
+  const groups = active.flatMap((provider) => {
+    if (provider.family === "antigravity") {
+      return [
+        {
+          provider,
+          name: "Agy",
+          limits: [{ tag: "5H", window: provider.windows.find((window) => window.id === "gemini-5h" || (/gemini/i.test(window.id) && isFiveHour(window))) ?? null }],
+        },
+        {
+          provider,
+          name: "Agy C/G",
+          limits: [{ tag: "5H", window: provider.windows.find((window) => window.id === "claude-gpt-5h" || (/(claude|gpt|3p)/i.test(window.id) && isFiveHour(window))) ?? null }],
+        },
+      ];
+    }
+    const weekly = provider.windows.find(isWeekly);
+    return [
+      {
+        provider,
+        name: SHORT_NAME[provider.family] ?? provider.family,
+        limits: [
+          { tag: "5H", window: provider.windows.find(isFiveHour) ?? null },
+          ...(weekly ? [{ tag: "W", window: weekly }] : []),
+        ],
+      },
+    ];
+  });
+
+  return groups
+    .map((group) => {
+      const { provider } = group;
+      if (!provider.ok) {
+        const kind = errorKind(provider.error);
+        const tone = kind === "transient" || kind === "throttle" ? "warning" : kind === "expired" || kind === "auth" ? "error" : "dim";
+        return `${paint(BRAND[provider.family] ?? "#8B949E", group.name)}${theme.fg(tone, errorGlyph(provider.error))}`;
+      }
+
+      const scores = group.limits.map(({ window }) => (window ? hotnessOf(window) : null));
+      const known = scores.filter((score): score is number => score !== null);
+      const heat = known.length > 0 ? Math.max(...known) : null;
+      const name = heat === null ? theme.fg("dim", group.name) : paint(hotnessColor(heat), group.name);
+
+      const limits = group.limits.map(({ tag, window }, i) => {
+        const score = scores[i];
+        const used = window ? usedOf(window) : null;
+        if (!window || score === null || used === null) return `${theme.fg("dim", `${tag}:`)}${theme.fg("dim", "?")}`;
+        const text =
+          used >= 100 ? "☠️" : score > 90 && window.resetsInSec !== null ? `${score} ${oneUnit(window.resetsInSec)}` : `${score}`;
+        return `${theme.fg("dim", `${tag}:`)}${paint(hotnessColor(score), text)}`;
+      });
+
+      return `${name} ${limits.join(" ")}`;
+    })
+    .join("  ");
+}
+
 function visibleLength(text: string): number {
   return text.replace(/\u001b\[[0-9;]*m/g, "").length;
 }
@@ -2528,7 +2632,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
     const theme = ctx.ui.theme;
 
     if (statusVisible) {
-      ctx.ui.setStatus(STATUS_KEY, report ? renderLine(report, theme) : theme.fg("dim", "quota …"));
+      ctx.ui.setStatus(STATUS_KEY, report ? renderFooter(report, theme) : theme.fg("dim", "quota …"));
     } else {
       ctx.ui.setStatus(STATUS_KEY, undefined);
     }
