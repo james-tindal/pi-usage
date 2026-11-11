@@ -437,25 +437,26 @@ function isWeekly(window: QuotaWindow): boolean {
 }
 
 /**
- * Hotness 0 (cool) to 99 (hot): 49.5 ÷ (remaining % ÷ time left %). 50 means the
- * limit lasts exactly until reset. A limit at 100% used is always 99.
+ * Signed pace: +50 is plenty of headroom, 0 is on target, -49 is out of quota.
+ * 49.5 ÷ (remaining % ÷ time left %) is 50 when the limit lasts exactly until reset.
+ * A limit at 100% used is always -49.
  */
-function hotnessOf(window: QuotaWindow): number | null {
+function paceOf(window: QuotaWindow): number | null {
   const used = usedOf(window);
   const seconds = window.windowSeconds ?? WINDOW_SECONDS[window.id] ?? null;
   if (used === null || window.resetsInSec === null || seconds === null) return null;
-  if (used >= 100) return 99;
+  if (used >= 100) return -49;
   const timeLeft = (Math.max(window.resetsInSec, 0) / seconds) * 100;
   const ratio = (100 - used) / Math.max(timeLeft, 0.001);
-  return Math.min(99, Math.round(49.5 / ratio));
+  return 50 - Math.min(99, Math.round(49.5 / ratio));
 }
 
-/** Green (0) to amber (50) to red (99), blended continuously. */
-function hotnessColor(score: number): string {
+/** Yellow on target, blending to green for headroom and to red for overrun. */
+function paceColor(pace: number): string {
   const green = [0x3f, 0xb9, 0x50];
-  const amber = [0xd2, 0x99, 0x22];
+  const yellow = [0xe3, 0xb3, 0x41];
   const red = [0xf8, 0x51, 0x49];
-  const [from, to, t] = score <= 50 ? [green, amber, score / 50] : [amber, red, (score - 50) / 49];
+  const [from, to, t] = pace >= 0 ? [yellow, green, Math.min(pace / 50, 1)] : [yellow, red, Math.min(-pace / 49, 1)];
   return `#${from.map((c, i) => Math.round(c + (to[i] - c) * t).toString(16).padStart(2, "0")).join("")}`;
 }
 
@@ -468,10 +469,10 @@ function oneUnit(seconds: number): string {
 }
 
 /**
- * The footer row. Each limit shows its hotness, the time to reset once it passes
- * 90, or a skull at 100% used. Each provider name takes its hottest limit's colour.
+ * The footer row. Each limit shows its time to reset, then its signed pace, or a
+ * skull at 100% used. Each provider name takes its worst limit's colour.
  *
- *   Claude 5H:12 W:40   Codex 5H:95 2h W:☠️
+ *   Claude 1/5H:36 30m/W:51   Codex 4h/5H:49 2d/W:☠️
  */
 function renderFooter(report: QuotaReport, theme: Theme): string {
   const active = firstPerFamily(report.providers.filter((provider) => provider.notConfigured !== true));
@@ -514,18 +515,19 @@ function renderFooter(report: QuotaReport, theme: Theme): string {
         return `${paint(BRAND[provider.family] ?? "#8B949E", group.name)}${theme.fg(tone, errorGlyph(provider.error))}`;
       }
 
-      const scores = group.limits.map(({ window }) => (window ? hotnessOf(window) : null));
-      const known = scores.filter((score): score is number => score !== null);
-      const heat = known.length > 0 ? Math.max(...known) : null;
-      const name = heat === null ? theme.fg("dim", group.name) : paint(hotnessColor(heat), group.name);
+      const paces = group.limits.map(({ window }) => (window ? paceOf(window) : null));
+      const known = paces.filter((pace): pace is number => pace !== null);
+      const worst = known.length > 0 ? Math.min(...known) : null;
+      const name = worst === null ? theme.fg("dim", group.name) : paint(paceColor(worst), group.name);
 
       const limits = group.limits.map(({ tag, window }, i) => {
-        const score = scores[i];
+        const pace = paces[i];
         const used = window ? usedOf(window) : null;
-        if (!window || score === null || used === null) return `${theme.fg("dim", `${tag}:`)}${theme.fg("dim", "?")}`;
-        const text =
-          used >= 100 ? "☠️" : score > 90 && window.resetsInSec !== null ? `${score} ${oneUnit(window.resetsInSec)}` : `${score}`;
-        return `${theme.fg("dim", `${tag}:`)}${paint(hotnessColor(score), text)}`;
+        if (!window || pace === null || used === null || window.resetsInSec === null) {
+          return `${theme.fg("dim", `${tag}:`)}${theme.fg("dim", "?")}`;
+        }
+        const value = used >= 100 ? "☠️" : `${pace}`;
+        return `${theme.fg("dim", `${oneUnit(window.resetsInSec)}/${tag}:`)}${paint(paceColor(pace), value)}`;
       });
 
       return `${name} ${limits.join(" ")}`;
