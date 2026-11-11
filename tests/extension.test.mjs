@@ -193,6 +193,7 @@ function makeHarness(options = {}) {
     loadHistory: options.loadHistory ?? (async (month) => historyPayload(month ?? "2030-01", [month ?? "2030-01"])),
     publishOmarchy: options.publishOmarchy ?? (() => {}),
     railPatcherPath: testRailPatcherPath,
+    settingsPath: join(mkdtempSync(join(tmpdir(), "pi-usage-settings-")), "usage.json"),
   };
 
   const pi = {

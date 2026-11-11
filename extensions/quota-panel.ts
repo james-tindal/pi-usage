@@ -24,7 +24,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -33,7 +33,7 @@ import { extractChatGptAccountId, extractExpiresAtMs } from "../src/auth/jwt.js"
 import { mergeReportIntoCache, writeCache } from "../src/cache.js";
 import { normalizeClaudeSourceMode, collectFamily, enabledFamilies, FAMILIES } from "../src/engine.js";
 import { historyJson } from "../src/cli/commands/stats.js";
-import { resolveHistoryDir } from "../src/local/history.js";
+import { resolveAgentDir, resolveHistoryDir } from "../src/local/history.js";
 import { startLocalStatsWorker } from "../src/local/worker.js";
 import { publishRecords } from "../src/omarchy/publish.js";
 import { buildRecords } from "../src/omarchy/record.js";
@@ -162,6 +162,7 @@ type ExtensionDependencies = {
   loadHistory?: (month: string | null) => Promise<HistoryPayload> | HistoryPayload;
   publishOmarchy?: (report: QuotaReport, prune: boolean) => void;
   railPatcherPath?: string;
+  settingsPath?: string;
 };
 
 /** Only the UI surface this extension uses. */
@@ -2649,6 +2650,29 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
     return lineVisible || boxVisible || panelVisible || statusVisible;
   }
 
+  const SURFACES = ["none", "status", "line", "box", "panel"];
+  const settingsPath = () => dependencies.settingsPath ?? join(resolveAgentDir(), "usage.json");
+
+  /** The one surface in use, saved so it survives a restart. */
+  function saveSettings(): void {
+    const surface = statusVisible ? "status" : panelVisible ? "panel" : boxVisible ? "box" : lineVisible ? "line" : "none";
+    writeFileSync(settingsPath(), JSON.stringify({ surface }, null, 2) + "\n");
+  }
+
+  /** Restore the saved surface. A missing file leaves the defaults. */
+  function loadSettings(): void {
+    if (!existsSync(settingsPath())) return;
+    const saved = JSON.parse(readFileSync(settingsPath(), "utf-8"));
+    if (!SURFACES.includes(saved.surface)) {
+      throw new Error(`${settingsPath()}: surface must be one of ${SURFACES.join(", ")}`);
+    }
+    statusVisible = saved.surface === "status";
+    panelVisible = saved.surface === "panel";
+    boxVisible = saved.surface === "box";
+    explicitBox = boxVisible;
+    lineVisible = saved.surface === "line" || boxVisible;
+  }
+
   /**
    * Poll only once a surface has asked for live numbers. A bare /usage refresh is
    * a one-shot read; it must not leave a timer behind.
@@ -2720,8 +2744,19 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
     await syncRailPatch();
     if (disposed) return;
     // Default: no persistent surface. Nothing is pinned above the editor, the
-    // footer stays untouched and no timer polls until /usage turns a surface on.
+    // footer stays untouched and no timer polls until a surface is on, either
+    // saved in usage.json or turned on with /usage.
     stopPolling();
+    try {
+      loadSettings();
+    } catch (error) {
+      ui.ui.notify(`Quota settings not loaded: ${(error as Error).message}`, "error");
+    }
+    if (surfaceActive()) {
+      report = ensureReport();
+      void refresh(ui, false);
+      ensurePolling(ui);
+    }
     paintUi(ui);
   });
 
@@ -2873,11 +2908,13 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
         boxVisible = false;
         explicitBox = false;
         panelVisible = false;
+        statusVisible = false;
         report = ensureReport();
         if (!report) await refresh(ctx, false);
         else void refresh(ctx, false);
         ensurePolling(ctx);
         paintUi(ctx);
+        saveSettings();
         ctx.ui.notify("Quota line pinned above the editor", "info");
         return;
       case "panel":
@@ -2885,11 +2922,13 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
         lineVisible = false;
         boxVisible = false;
         explicitBox = false;
+        statusVisible = false;
         report = ensureReport();
         if (!report) await refresh(ctx, false);
         else void refresh(ctx, false);
         ensurePolling(ctx);
         paintUi(ctx);
+        saveSettings();
         ctx.ui.notify("Quota panel shown above the editor", "info");
         return;
       case "box":
@@ -2897,11 +2936,13 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
         boxVisible = true;
         explicitBox = true;
         panelVisible = false;
+        statusVisible = false;
         report = ensureReport();
         if (!report) await refresh(ctx, false);
         else void refresh(ctx, false);
         ensurePolling(ctx);
         paintUi(ctx);
+        saveSettings();
         ctx.ui.notify("Quota box pinned above the editor", "info");
         return;
       case "hide":
@@ -2910,19 +2951,27 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
         lineVisible = false;
         boxVisible = false;
         explicitBox = false;
+        statusVisible = false;
         if (!surfaceActive()) stopPolling();
         paintUi(ctx);
+        saveSettings();
         ctx.ui.notify("Quota hidden", "info");
         return;
       case "status":
         statusVisible = true;
+        lineVisible = false;
+        boxVisible = false;
+        panelVisible = false;
+        explicitBox = false;
         ensurePolling(ctx);
         paintUi(ctx);
+        saveSettings();
         ctx.ui.notify("Also showing quota in the footer (may be truncated when the bar is full)", "info");
         return;
       case "nostatus":
         statusVisible = false;
         if (!surfaceActive()) stopPolling();
+        saveSettings();
         paintUi(ctx);
         return;
       case "json":
