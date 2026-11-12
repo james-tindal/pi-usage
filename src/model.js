@@ -165,7 +165,11 @@ export function withCountdown(report, now = Date.now()) {
       ...provider,
       windows: (provider.windows ?? []).map((win) => {
         const seconds = secondsUntil(win.resetsAt, now);
-        return seconds === null ? win : { ...win, resetsInSec: seconds };
+        if (seconds === null) return win;
+        if (seconds > 0) return { ...win, resetsInSec: seconds };
+        // The reset has passed and no fresh window has been fetched yet: the window has
+        // restarted unused, so it shows nothing used until the next fetch corrects it.
+        return { ...win, resetsInSec: 0, usedPercent: 0, remainingPercent: 100, unopened: true };
       }),
     })),
   };
