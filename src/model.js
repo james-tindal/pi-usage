@@ -136,6 +136,42 @@ export function parseResetSeconds(seconds, now = Date.now()) {
 }
 
 /**
+ * Seconds from `now` until `resetsAt`, never negative. Null without a usable reset time.
+ *
+ * @param {string | null} resetsAt
+ * @param {number} [now]
+ * @returns {number | null}
+ */
+export function secondsUntil(resetsAt, now = Date.now()) {
+  if (!resetsAt) return null;
+  const ms = Date.parse(resetsAt);
+  if (Number.isNaN(ms)) return null;
+  return Math.max(0, Math.round((ms - now) / 1000));
+}
+
+/**
+ * A copy of a report whose countdowns are read from `now`. Windows without a usable
+ * reset time keep the value they have.
+ *
+ * @template {{ providers: Array<{ windows?: QuotaWindow[] }> }} T
+ * @param {T} report
+ * @param {number} [now]
+ * @returns {T}
+ */
+export function withCountdown(report, now = Date.now()) {
+  return {
+    ...report,
+    providers: report.providers.map((provider) => ({
+      ...provider,
+      windows: (provider.windows ?? []).map((win) => {
+        const seconds = secondsUntil(win.resetsAt, now);
+        return seconds === null ? win : { ...win, resetsInSec: seconds };
+      }),
+    })),
+  };
+}
+
+/**
  * Build a window from a used-percent value.
  *
  * @param {{

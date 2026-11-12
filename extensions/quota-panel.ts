@@ -40,6 +40,7 @@ import { buildRecords } from "../src/omarchy/record.js";
 import { skippedFamilies } from "../src/cli/commands/omarchy.js";
 import { isKeyRelease, matchesKey, matchesPrintable } from "../src/overlay-keys.js";
 import { mergeLastGood } from "../src/sticky.js";
+import { withCountdown } from "../src/model.js";
 import { readRefreshState, resolveFamilyTtls, staleFamilies, writeRefreshState } from "../src/refresh.js";
 
 // The in-process collector does not pass through the CLI's sticky layer, so this
@@ -1364,15 +1365,6 @@ function readCachedReport(): { report: QuotaReport; key: string | null } | null 
     const parsed = JSON.parse(readFileSync(reportCachePath(), "utf-8"));
     const report = parsed?.report;
     if (!report || !Array.isArray(report.providers)) return null;
-    // The cache stores absolute reset instants; the surfaces paint countdowns.
-    const now = Date.now();
-    for (const provider of report.providers) {
-      for (const window of provider.windows ?? []) {
-        if (!window.resetsAt) continue;
-        const resetsAtMs = Date.parse(window.resetsAt);
-        if (!Number.isNaN(resetsAtMs)) window.resetsInSec = Math.max(0, Math.round((resetsAtMs - now) / 1000));
-      }
-    }
     return {
       report: report as QuotaReport,
       key: typeof parsed?.key === "string" ? parsed.key : null,
@@ -2661,18 +2653,24 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
     });
   }
 
+  /** The current report with its countdowns read from the clock now. */
+  function liveReport(): QuotaReport | null {
+    return report ? withCountdown(report) : null;
+  }
+
   function paintUi(ctx: UiContext): void {
     if (disposed) return;
     const theme = ctx.ui.theme;
+    const live = liveReport();
 
     if (statusVisible) {
-      ctx.ui.setStatus(STATUS_KEY, report ? renderFooter(report, theme) : theme.fg("dim", "quota …"));
+      ctx.ui.setStatus(STATUS_KEY, live ? renderFooter(live, theme) : theme.fg("dim", "quota …"));
     } else {
       ctx.ui.setStatus(STATUS_KEY, undefined);
     }
 
-    if (panelVisible && report) {
-      ctx.ui.setWidget(WIDGET_KEY, panelComponent(renderPanel(report, theme)), { placement: "aboveEditor" });
+    if (panelVisible && live) {
+      ctx.ui.setWidget(WIDGET_KEY, panelComponent(renderPanel(live, theme)), { placement: "aboveEditor" });
       return;
     }
 
@@ -2701,7 +2699,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
           digest,
           render: (w: number) => {
             nativeQuotaRendered = true;
-            return renderSidebarCard(report, activeTheme, w);
+            return renderSidebarCard(liveReport(), activeTheme, w);
           },
           invalidate() {},
         };
@@ -2729,7 +2727,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
                 render(w: number) {
                   const fl = [...(originalFooter.render(w) ?? [])];
                   if (nativeQuotaRendered) return fl;
-                  const ql = renderSidebarCard(report, activeTheme, w);
+                  const ql = renderSidebarCard(liveReport(), activeTheme, w);
                   if (!ql || ql.length === 0) return fl;
                   return [...fl, "", ...ql];
                 },
@@ -2757,17 +2755,18 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
             const cols = tui?.terminal?.columns ?? process.stdout.columns ?? 0;
             const isRailActive = Boolean(liveState && (liveState.active || (cols >= 140 && isFullscreen)));
             if (isRailActive) return [];
-            if (!report) return [activeTheme.fg("dim", "quota …")];
+            const current = liveReport();
+            if (!current) return [activeTheme.fg("dim", "quota …")];
             // When gentle-pi is present and the sidebar is inactive or the terminal is narrow,
             // compact to one row only when the box has not been selected.
             if (((railMode && state !== undefined) || (state && !state.active)) && !explicitBox) {
-              return [renderLine(report, activeTheme)];
+              return [renderLine(current, activeTheme)];
             }
             if (w < 100 && !explicitBox) {
-              return [renderLine(report, activeTheme)];
+              return [renderLine(current, activeTheme)];
             }
-            if (boxVisible) return renderBox(report, activeTheme, w);
-            if (lineVisible) return [renderLine(report, activeTheme)];
+            if (boxVisible) return renderBox(current, activeTheme, w);
+            if (lineVisible) return [renderLine(current, activeTheme)];
             return [];
           },
           dispose: () => {
@@ -2994,7 +2993,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
           done: () => done(undefined),
           requestRender: () => tui?.requestRender?.(),
           getRows: () => tui?.terminal?.rows ?? process.stdout.rows ?? 24,
-          getReport: () => report,
+          getReport: () => liveReport(),
           getErrors: () => errorLines(),
           isRefreshing: () => isRefreshing(),
           refresh: () => {
