@@ -461,32 +461,26 @@ function formatTiming(seconds: number): string {
 }
 
 /**
- * Burn rate ÷ sustainable rate: (used ÷ elapsed) ÷ (remaining ÷ time left).
- * Above 1 means the quota runs out before reset. Nothing used is 0.
+ * How far early the quota runs out, as a share of the whole window: 0.1 is a tenth
+ * of the window early. Late or on pace is 0; nothing used is 0.
  */
-function burnRatioOf(window: QuotaWindow): number | null {
-  const used = usedOf(window);
+function earlyFractionOf(window: QuotaWindow): number | null {
+  const timing = timingOf(window);
   const seconds = window.windowSeconds ?? WINDOW_SECONDS[window.id] ?? null;
-  if (used === null || window.resetsInSec === null || seconds === null) return null;
-  if (used === 0) return 0;
-  const timeLeft = window.resetsInSec;
-  const elapsed = seconds - timeLeft;
-  const remaining = 100 - used;
-  if (timeLeft <= 0) return null;
-  if (elapsed <= 0 || remaining <= 0) return Infinity;
-  return (used / elapsed) / (remaining / timeLeft);
+  if (timing === null || seconds === null) return null;
+  return Math.max(0, -timing) / seconds;
 }
 
-/** Green up to 1×, yellow at 1.5×, red from 2× on. */
-function burnColor(ratio: number): string {
+/** Green on pace, yellow at 10% of the window early, red from 20% early on. */
+function earlyColor(fraction: number): string {
   const green = [0x3f, 0xb9, 0x50];
   const yellow = [0xe3, 0xb3, 0x41];
   const red = [0xf8, 0x51, 0x49];
   const mix = (from: number[], to: number[], t: number) =>
     `#${from.map((c, i) => Math.round(c + (to[i] - c) * t).toString(16).padStart(2, "0")).join("")}`;
-  if (ratio <= 1) return "#3FB950";
-  if (ratio <= 1.5) return mix(green, yellow, (ratio - 1) / 0.5);
-  return mix(yellow, red, Math.min((ratio - 1.5) / 0.5, 1));
+  if (fraction <= 0) return "#3FB950";
+  if (fraction <= 0.1) return mix(green, yellow, fraction / 0.1);
+  return mix(yellow, red, Math.min((fraction - 0.1) / 0.1, 1));
 }
 
 /**
@@ -502,8 +496,8 @@ function oneUnit(seconds: number, bareHours: boolean): string {
 
 /**
  * The footer row. Each limit shows its time to reset, then when it runs out
- * (early or late against reset), or a skull at 100% used. Colour comes from the burn ratio; each provider name takes
- * its hottest limit's colour.
+ * (early or late against reset), or a skull at 100% used. Colour comes from how early each limit runs out; each provider
+ * name takes its hottest limit's colour.
  *
  *   Claude 1/5h:36 30m/w:51   Codex 4/5h:49 2d/w:☠️
  */
@@ -549,21 +543,21 @@ function renderFooter(report: QuotaReport, theme: Theme): string {
       }
 
       const timings = group.limits.map(({ window }) => (window ? timingOf(window) : null));
-      const ratios = group.limits.map(({ window }) => (window ? burnRatioOf(window) : null));
-      const known = ratios.filter((ratio): ratio is number => ratio !== null);
+      const fractions = group.limits.map(({ window }) => (window ? earlyFractionOf(window) : null));
+      const known = fractions.filter((fraction): fraction is number => fraction !== null);
       const hottest = known.length > 0 ? Math.max(...known) : null;
-      const name = hottest === null ? paint("#FFFFFF", group.name) : paint(burnColor(hottest), group.name);
+      const name = hottest === null ? paint("#FFFFFF", group.name) : paint(earlyColor(hottest), group.name);
 
       const limits = group.limits.map(({ tag, window }, i) => {
         const timing = timings[i];
-        const ratio = ratios[i];
+        const fraction = fractions[i];
         const used = window ? usedOf(window) : null;
-        if (!window || timing === null || ratio === null || used === null || window.resetsInSec === null) {
+        if (!window || timing === null || fraction === null || used === null || window.resetsInSec === null) {
           return `${paint("#FFFFFF", `${tag}:`)}${paint("#FFFFFF", "?")}`;
         }
         const value = used >= 100 ? "☠️" : formatTiming(timing);
         const countdown = window.unopened ? (window.windowSeconds ?? WINDOW_SECONDS[window.id]) : window.resetsInSec;
-        return `${paint("#FFFFFF", `${oneUnit(countdown, tag === "5h")}/${tag}:`)}${paint(burnColor(ratio), value)}`;
+        return `${paint("#FFFFFF", `${oneUnit(countdown, tag === "5h")}/${tag}:`)}${paint(earlyColor(fraction), value)}`;
       });
 
       return `${name} ${limits.join(" ")}`;
