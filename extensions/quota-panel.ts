@@ -70,6 +70,8 @@ type QuotaWindow = {
   resetsAt: string | null;
   resetsInSec: number | null;
   windowSeconds?: number | null;
+  /** Codex only: the server reports a full window, so the window has not started. */
+  unopened?: boolean;
   note: string | null;
 };
 
@@ -560,7 +562,8 @@ function renderFooter(report: QuotaReport, theme: Theme): string {
           return `${paint("#FFFFFF", `${tag}:`)}${paint("#FFFFFF", "?")}`;
         }
         const value = used >= 100 ? "☠️" : formatTiming(timing);
-        return `${paint("#FFFFFF", `${oneUnit(window.resetsInSec, tag === "5h")}/${tag}:`)}${paint(burnColor(ratio), value)}`;
+        const countdown = window.unopened ? (window.windowSeconds ?? WINDOW_SECONDS[window.id]) : window.resetsInSec;
+        return `${paint("#FFFFFF", `${oneUnit(countdown, tag === "5h")}/${tag}:`)}${paint(burnColor(ratio), value)}`;
       });
 
       return `${name} ${limits.join(" ")}`;

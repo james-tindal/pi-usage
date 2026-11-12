@@ -50,14 +50,17 @@ function windowFromRateLimit(window, fallbackId, now) {
     ? explicitReset
     : parseResetSeconds(window.reset_after_seconds, now);
 
-  return buildWindow({
+  // An unused window has not started: the server reports a full window until use.
+  const unopened = used === 0 && windowSeconds !== null && finiteNumber(window.reset_after_seconds) === windowSeconds;
+
+  return { ...buildWindow({
     id,
     label,
     usedPercent: used,
     resetsAt: resets.resetsAt,
     windowSeconds,
     now,
-  });
+  }), unopened };
 }
 
 /**
