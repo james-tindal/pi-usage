@@ -549,17 +549,17 @@ function renderFooter(report: QuotaReport, theme: Theme): string {
       const ratios = group.limits.map(({ window }) => (window ? burnRatioOf(window) : null));
       const known = ratios.filter((ratio): ratio is number => ratio !== null);
       const hottest = known.length > 0 ? Math.max(...known) : null;
-      const name = hottest === null ? theme.fg("dim", group.name) : paint(burnColor(hottest), group.name);
+      const name = hottest === null ? paint("#FFFFFF", group.name) : paint(burnColor(hottest), group.name);
 
       const limits = group.limits.map(({ tag, window }, i) => {
         const timing = timings[i];
         const ratio = ratios[i];
         const used = window ? usedOf(window) : null;
         if (!window || timing === null || ratio === null || used === null || window.resetsInSec === null) {
-          return `${theme.fg("dim", `${tag}:`)}${theme.fg("dim", "?")}`;
+          return `${paint("#FFFFFF", `${tag}:`)}${paint("#FFFFFF", "?")}`;
         }
         const value = used >= 100 ? "☠️" : formatTiming(timing);
-        return `${theme.fg("dim", `${oneUnit(window.resetsInSec, tag === "5h")}/${tag}:`)}${paint(burnColor(ratio), value)}`;
+        return `${paint("#FFFFFF", `${oneUnit(window.resetsInSec, tag === "5h")}/${tag}:`)}${paint(burnColor(ratio), value)}`;
       });
 
       return `${name} ${limits.join(" ")}`;
