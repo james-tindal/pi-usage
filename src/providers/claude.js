@@ -20,6 +20,7 @@
 
 import { degradedResult, buildWindow, clampPercent, displayIdentity, finiteNumber, parseReset, stringValue } from "../model.js";
 import { requestJson } from "../http.js";
+import { logCountdown } from "../countdown-log.js";
 
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 
@@ -190,6 +191,7 @@ export async function fetchQuota(credential, options = {}) {
   const fromFiveHour = fiveHour ? windowFromObject(fiveHour, "5h", "5h window", null, now) : null;
   // No reset time means the window has not started: it is unused until the next request opens it.
   if (fromFiveHour && fromFiveHour.resetsAt === null) fromFiveHour.unopened = true;
+  if (fromFiveHour) logCountdown("claude", fiveHour, fromFiveHour);
   const fromSevenDay = sevenDay ? windowFromObject(sevenDay, "weekly", "Weekly window", overageNote, now) : null;
   if (fromFiveHour) windows.push(fromFiveHour);
   if (fromSevenDay) windows.push(fromSevenDay);

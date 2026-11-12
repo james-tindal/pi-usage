@@ -15,6 +15,7 @@
 import { buildWindow, clampPercent, degradedResult, displayIdentity, finiteNumber, parseReset, parseResetSeconds, stringValue, windowFromSeconds } from "../model.js";
 import { requestJson } from "../http.js";
 import { extractChatGptAccountId } from "../auth/jwt.js";
+import { logCountdown } from "../countdown-log.js";
 
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 
@@ -125,6 +126,7 @@ export async function fetchQuota(credential, options = {}) {
   const secondary = record(rateLimit.secondary_window);
   if (primary) {
     const window = windowFromRateLimit(primary, "5h", now);
+    if (window) logCountdown("codex", primary, window);
     if (window) windows.push(window);
   }
   if (secondary) {
