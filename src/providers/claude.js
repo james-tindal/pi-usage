@@ -188,6 +188,8 @@ export async function fetchQuota(credential, options = {}) {
   const fiveHour = record(body.five_hour);
   const sevenDay = record(body.seven_day);
   const fromFiveHour = fiveHour ? windowFromObject(fiveHour, "5h", "5h window", null, now) : null;
+  // No reset time means the window has not started: it is unused until the next request opens it.
+  if (fromFiveHour && fromFiveHour.resetsAt === null) fromFiveHour.unopened = true;
   const fromSevenDay = sevenDay ? windowFromObject(sevenDay, "weekly", "Weekly window", overageNote, now) : null;
   if (fromFiveHour) windows.push(fromFiveHour);
   if (fromSevenDay) windows.push(fromSevenDay);
