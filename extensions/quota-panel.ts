@@ -451,13 +451,33 @@ function paceOf(window: QuotaWindow): number | null {
   return 50 - Math.min(99, Math.round(49.5 / ratio));
 }
 
-/** Yellow on target, blending to green for headroom and to red for overrun. */
-function paceColor(pace: number): string {
+/**
+ * Burn rate ÷ sustainable rate: (used ÷ elapsed) ÷ (remaining ÷ time left).
+ * Above 1 means the quota runs out before reset. Nothing used is 0.
+ */
+function burnRatioOf(window: QuotaWindow): number | null {
+  const used = usedOf(window);
+  const seconds = window.windowSeconds ?? WINDOW_SECONDS[window.id] ?? null;
+  if (used === null || window.resetsInSec === null || seconds === null) return null;
+  if (used === 0) return 0;
+  const timeLeft = window.resetsInSec;
+  const elapsed = seconds - timeLeft;
+  const remaining = 100 - used;
+  if (timeLeft <= 0) return null;
+  if (elapsed <= 0 || remaining <= 0) return Infinity;
+  return (used / elapsed) / (remaining / timeLeft);
+}
+
+/** Green up to 1×, yellow at 1.5×, red from 2× on. */
+function burnColor(ratio: number): string {
   const green = [0x3f, 0xb9, 0x50];
   const yellow = [0xe3, 0xb3, 0x41];
   const red = [0xf8, 0x51, 0x49];
-  const [from, to, t] = pace >= 0 ? [yellow, green, Math.min(pace / 50, 1)] : [yellow, red, Math.min(-pace / 49, 1)];
-  return `#${from.map((c, i) => Math.round(c + (to[i] - c) * t).toString(16).padStart(2, "0")).join("")}`;
+  const mix = (from: number[], to: number[], t: number) =>
+    `#${from.map((c, i) => Math.round(c + (to[i] - c) * t).toString(16).padStart(2, "0")).join("")}`;
+  if (ratio <= 1) return "#3FB950";
+  if (ratio <= 1.5) return mix(green, yellow, (ratio - 1) / 0.5);
+  return mix(yellow, red, Math.min((ratio - 1.5) / 0.5, 1));
 }
 
 /**
@@ -473,7 +493,8 @@ function oneUnit(seconds: number, bareHours: boolean): string {
 
 /**
  * The footer row. Each limit shows its time to reset, then its signed pace, or a
- * skull at 100% used. Each provider name takes its worst limit's colour.
+ * skull at 100% used. Colour comes from the burn ratio; each provider name takes
+ * its hottest limit's colour.
  *
  *   Claude 1/5h:36 30m/w:51   Codex 4/5h:49 2d/w:☠️
  */
@@ -519,18 +540,20 @@ function renderFooter(report: QuotaReport, theme: Theme): string {
       }
 
       const paces = group.limits.map(({ window }) => (window ? paceOf(window) : null));
-      const known = paces.filter((pace): pace is number => pace !== null);
-      const worst = known.length > 0 ? Math.min(...known) : null;
-      const name = worst === null ? theme.fg("dim", group.name) : paint(paceColor(worst), group.name);
+      const ratios = group.limits.map(({ window }) => (window ? burnRatioOf(window) : null));
+      const known = ratios.filter((ratio): ratio is number => ratio !== null);
+      const hottest = known.length > 0 ? Math.max(...known) : null;
+      const name = hottest === null ? theme.fg("dim", group.name) : paint(burnColor(hottest), group.name);
 
       const limits = group.limits.map(({ tag, window }, i) => {
         const pace = paces[i];
+        const ratio = ratios[i];
         const used = window ? usedOf(window) : null;
-        if (!window || pace === null || used === null || window.resetsInSec === null) {
+        if (!window || pace === null || ratio === null || used === null || window.resetsInSec === null) {
           return `${theme.fg("dim", `${tag}:`)}${theme.fg("dim", "?")}`;
         }
         const value = used >= 100 ? "☠️" : `${pace}`;
-        return `${theme.fg("dim", `${oneUnit(window.resetsInSec, tag === "5h")}/${tag}:`)}${paint(paceColor(pace), value)}`;
+        return `${theme.fg("dim", `${oneUnit(window.resetsInSec, tag === "5h")}/${tag}:`)}${paint(burnColor(ratio), value)}`;
       });
 
       return `${name} ${limits.join(" ")}`;
