@@ -2833,6 +2833,17 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
     timer = null;
   }
 
+  /** A window's reset time has passed, so the report describes a window that has already ended. */
+  function hasPassedReset(family: string, now: number): boolean {
+    return (report?.providers ?? []).some((provider) =>
+      provider.family === family &&
+      (provider.windows ?? []).some((window) => {
+        const resetMs = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
+        return Number.isFinite(resetMs) && resetMs <= now;
+      }),
+    );
+  }
+
   async function refresh(ctx: UiContext, force: boolean): Promise<void> {
     if (disposed) return;
     report = ensureReport();
@@ -2859,7 +2870,9 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
       now,
     }));
     const cachedFamilies = new Set(report?.providers.map((provider) => provider.family) ?? []);
-    const selected = force ? families : families.filter((family) => !cachedFamilies.has(family) || staleByClock.has(family));
+    const selected = force
+      ? families
+      : families.filter((family) => !cachedFamilies.has(family) || staleByClock.has(family) || hasPassedReset(family, now));
     if (selected.length === 0) return;
     startLocalStats(ctx);
     const outcomes = await Promise.all(selected.map((family) => refreshFamily(ctx, family, force)));
