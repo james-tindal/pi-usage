@@ -1231,9 +1231,40 @@ test("no surface is pinned at session start and the footer is left alone", async
   const usage = harness.commands.find((command) => command.name === "usage");
   assert.deepEqual(
     usage.definition.getArgumentCompletions("").map((completion) => completion.value),
-    ["refresh", "line", "box", "panel", "hide", "status", "nostatus", "json"],
+    ["refresh", "line", "box", "panel", "hide", "status", "nostatus", "json", "color-thresholds"],
     "every surface stays one subcommand away",
   );
+});
+
+test("color-thresholds reports, saves valid cut-offs and rejects bad ones", async () => {
+  const module = await import(EXTENSION);
+  const harness = makeHarness();
+  module.default(harness.pi);
+  await startSession(harness, null);
+  const usage = harness.commands.find((command) => command.name === "usage");
+  const settings = () => JSON.parse(readFileSync(harness.dependencies.settingsPath, "utf8"));
+
+  await usage.definition.handler("color-thresholds", harness.ctx);
+  assert.match(harness.notifications.at(-1), /yellow at 10% early, red at 20% early/, "defaults are reported");
+
+  await usage.definition.handler("color-thresholds 5 15", harness.ctx);
+  assert.match(harness.notifications.at(-1), /yellow at 5% early, red at 15% early/);
+  assert.deepEqual(settings().thresholds, { yellow: 5, red: 15 }, "the new cut-offs are saved");
+
+  for (const bad of ["color-thresholds 30 20", "color-thresholds 0 20", "color-thresholds 5 101", "color-thresholds 5", "color-thresholds x 9"]) {
+    await usage.definition.handler(bad, harness.ctx);
+    assert.match(harness.notifications.at(-1), /^Usage: \/usage color-thresholds/, `${bad} is rejected`);
+  }
+  assert.deepEqual(settings().thresholds, { yellow: 5, red: 15 }, "rejected input leaves the saved cut-offs alone");
+});
+
+test("a saved colour threshold that is out of order stops the settings from loading", async () => {
+  const harness = makeHarness();
+  const module = await import(EXTENSION);
+  writeFileSync(harness.dependencies.settingsPath, JSON.stringify({ surface: "none", thresholds: { yellow: 30, red: 20 } }));
+  module.default(harness.pi);
+  await startSession(harness, null);
+  assert.match(harness.notifications.at(-1), /Quota settings not loaded: .*thresholds need integers/);
 });
 
 test("the boxed widget remains when sidebar symbols are present but inactive", async () => {

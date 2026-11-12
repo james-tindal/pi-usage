@@ -471,16 +471,28 @@ function earlyFractionOf(window: QuotaWindow): number | null {
   return Math.max(0, -timing) / seconds;
 }
 
-/** Green on pace, yellow at 10% of the window early, red from 20% early on. */
-function earlyColor(fraction: number): string {
+/** Footer cut-offs, in percent of the window a limit runs out early by. */
+type ColorThresholds = { yellow: number; red: number };
+
+const DEFAULT_COLOR_THRESHOLDS: ColorThresholds = { yellow: 10, red: 20 };
+
+/** Integers with 1 <= yellow < red <= 100; yellow above zero keeps the blend defined. */
+function validColorThresholds(yellow: number, red: number): boolean {
+  return Number.isInteger(yellow) && Number.isInteger(red) && yellow >= 1 && yellow < red && red <= 100;
+}
+
+/** Green on pace, yellow at the yellow threshold early, red from the red threshold early on. */
+function earlyColor(fraction: number, thresholds: ColorThresholds): string {
   const green = [0x3f, 0xb9, 0x50];
   const yellow = [0xe3, 0xb3, 0x41];
   const red = [0xf8, 0x51, 0x49];
   const mix = (from: number[], to: number[], t: number) =>
     `#${from.map((c, i) => Math.round(c + (to[i] - c) * t).toString(16).padStart(2, "0")).join("")}`;
+  const yellowAt = thresholds.yellow / 100;
+  const redAt = thresholds.red / 100;
   if (fraction <= 0) return "#3FB950";
-  if (fraction <= 0.1) return mix(green, yellow, fraction / 0.1);
-  return mix(yellow, red, Math.min((fraction - 0.1) / 0.1, 1));
+  if (fraction <= yellowAt) return mix(green, yellow, fraction / yellowAt);
+  return mix(yellow, red, Math.min((fraction - yellowAt) / (redAt - yellowAt), 1));
 }
 
 /**
@@ -501,7 +513,7 @@ function oneUnit(seconds: number, bareHours: boolean): string {
  *
  *   Claude 1/5h:36 30m/w:51   Codex 4/5h:49 2d/w:☠️
  */
-function renderFooter(report: QuotaReport, theme: Theme): string {
+function renderFooter(report: QuotaReport, theme: Theme, thresholds: ColorThresholds): string {
   const active = firstPerFamily(report.providers.filter((provider) => provider.notConfigured !== true));
   if (active.length === 0) return theme.fg("dim", "quota: no providers configured in Pi");
 
@@ -546,7 +558,7 @@ function renderFooter(report: QuotaReport, theme: Theme): string {
       const fractions = group.limits.map(({ window }) => (window ? earlyFractionOf(window) : null));
       const known = fractions.filter((fraction): fraction is number => fraction !== null);
       const hottest = known.length > 0 ? Math.max(...known) : null;
-      const name = hottest === null ? paint("#FFFFFF", group.name) : paint(earlyColor(hottest), group.name);
+      const name = hottest === null ? paint("#FFFFFF", group.name) : paint(earlyColor(hottest, thresholds), group.name);
 
       const limits = group.limits.map(({ tag, window }, i) => {
         const timing = timings[i];
@@ -557,7 +569,7 @@ function renderFooter(report: QuotaReport, theme: Theme): string {
         }
         const value = used >= 100 ? "☠️" : formatTiming(timing);
         const countdown = window.unopened ? (window.windowSeconds ?? WINDOW_SECONDS[window.id]) : window.resetsInSec;
-        return `${paint("#FFFFFF", `${oneUnit(countdown, tag === "5h")}/${tag}:`)}${paint(earlyColor(fraction), value)}`;
+        return `${paint("#FFFFFF", `${oneUnit(countdown, tag === "5h")}/${tag}:`)}${paint(earlyColor(fraction, thresholds), value)}`;
       });
 
       return `${name} ${limits.join(" ")}`;
@@ -2400,6 +2412,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
   let explicitBox = false;
   /** gentle-pi owns the footer and truncates it from the end, so start off. */
   let statusVisible = false;
+  let colorThresholds: ColorThresholds = DEFAULT_COLOR_THRESHOLDS;
   /** One failure per family: an out-of-order success must not hide another's. */
   const familyErrors = new Map<string, string>();
   /**
@@ -2661,7 +2674,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
     const live = liveReport();
 
     if (statusVisible) {
-      ctx.ui.setStatus(STATUS_KEY, live ? renderFooter(live, theme) : theme.fg("dim", "quota …"));
+      ctx.ui.setStatus(STATUS_KEY, live ? renderFooter(live, theme, colorThresholds) : theme.fg("dim", "quota …"));
     } else {
       ctx.ui.setStatus(STATUS_KEY, undefined);
     }
@@ -2790,7 +2803,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
   /** The one surface in use, saved so it survives a restart. */
   function saveSettings(): void {
     const surface = statusVisible ? "status" : panelVisible ? "panel" : boxVisible ? "box" : lineVisible ? "line" : "none";
-    writeFileSync(settingsPath(), JSON.stringify({ surface }, null, 2) + "\n");
+    writeFileSync(settingsPath(), JSON.stringify({ surface, thresholds: colorThresholds }, null, 2) + "\n");
   }
 
   /** Restore the saved surface. A missing file leaves the defaults. */
@@ -2799,6 +2812,13 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
     const saved = JSON.parse(readFileSync(settingsPath(), "utf-8"));
     if (!SURFACES.includes(saved.surface)) {
       throw new Error(`${settingsPath()}: surface must be one of ${SURFACES.join(", ")}`);
+    }
+    if (saved.thresholds !== undefined) {
+      const { yellow, red } = saved.thresholds ?? {};
+      if (!validColorThresholds(yellow, red)) {
+        throw new Error(`${settingsPath()}: thresholds need integers with 1 <= yellow < red <= 100`);
+      }
+      colorThresholds = { yellow, red };
     }
     statusVisible = saved.surface === "status";
     panelVisible = saved.surface === "panel";
@@ -3024,6 +3044,25 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
   const handler = async (args: string, ctx: UiContext): Promise<void> => {
     if (!ctx.hasUI) return;
     const action = args.trim().toLowerCase();
+    const [command, ...values] = action.split(/\s+/);
+
+    if (command === "color-thresholds") {
+      if (values.length === 0) {
+        ctx.ui.notify(`Footer colours: yellow at ${colorThresholds.yellow}% early, red at ${colorThresholds.red}% early. Set with /usage color-thresholds <yellow> <red>`, "info");
+        return;
+      }
+      const yellow = Number(values[0]);
+      const red = Number(values[1]);
+      if (values.length !== 2 || !validColorThresholds(yellow, red)) {
+        ctx.ui.notify("Usage: /usage color-thresholds <yellow> <red>, integers with 1 <= yellow < red <= 100", "error");
+        return;
+      }
+      colorThresholds = { yellow, red };
+      saveSettings();
+      paintUi(ctx);
+      ctx.ui.notify(`Footer colours: yellow at ${yellow}% early, red at ${red}% early`, "info");
+      return;
+    }
 
     switch (action) {
       case "refresh":
@@ -3125,7 +3164,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
   pi.registerCommand("usage", {
     description: "Open the read-only quota overlay (used %, one foldable section per provider)",
     getArgumentCompletions: (prefix: string) => {
-      const options = ["refresh", "line", "box", "panel", "hide", "status", "nostatus", "json"];
+      const options = ["refresh", "line", "box", "panel", "hide", "status", "nostatus", "json", "color-thresholds"];
       const matches = options.filter((option) => option.startsWith(prefix));
       return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
     },
