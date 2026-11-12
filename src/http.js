@@ -66,6 +66,7 @@ export function redact(value) {
  * @property {number} status
  * @property {unknown} [body]      Parsed JSON body when parsing succeeded.
  * @property {string} [text]       Raw body when JSON parsing failed or on error.
+ * @property {string | null} [date] The response's `Date` header (server send time), on success.
  * @property {string} [error]      Redacted, human-readable failure reason.
  * @property {boolean} [authError] True for 401/403, which callers surface as a
  *                                 "sign in again" degradation.
@@ -187,10 +188,10 @@ export async function requestJson(url, options = {}) {
       appendFileSync("/Users/user/.pi/agent/claude-debug.log", `${new Date().toISOString()} date=${response.headers.get("date")} ${raw}\n`);
     }
     if (raw.trim() === "") {
-      return { ok: true, status: response.status, body: null };
+      return { ok: true, status: response.status, body: null, date: response.headers.get("date") };
     }
     try {
-      return { ok: true, status: response.status, body: JSON.parse(raw) };
+      return { ok: true, status: response.status, body: JSON.parse(raw), date: response.headers.get("date") };
     } catch {
       return {
         ok: false,

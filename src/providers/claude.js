@@ -179,6 +179,8 @@ export async function fetchQuota(credential, options = {}) {
     return degradedResult({ ...base, error });
   }
 
+  // Countdowns are measured from when the server sent the response, not from when we read it.
+  const sentAt = Date.parse(response.date);
   const body = record(response.body) ?? {};
   const extra = record(body.extra_usage);
   const overageNote = extra ? formatOverage(extra) : null;
@@ -187,16 +189,16 @@ export async function fetchQuota(credential, options = {}) {
   const windows = [];
   const fiveHour = record(body.five_hour);
   const sevenDay = record(body.seven_day);
-  const fromFiveHour = fiveHour ? windowFromObject(fiveHour, "5h", "5h window", null, now) : null;
-  const fromSevenDay = sevenDay ? windowFromObject(sevenDay, "weekly", "Weekly window", overageNote, now) : null;
+  const fromFiveHour = fiveHour ? windowFromObject(fiveHour, "5h", "5h window", null, sentAt) : null;
+  const fromSevenDay = sevenDay ? windowFromObject(sevenDay, "weekly", "Weekly window", overageNote, sentAt) : null;
   if (fromFiveHour) windows.push(fromFiveHour);
   if (fromSevenDay) windows.push(fromSevenDay);
   if (!fromFiveHour) {
-    const fallback = windowFromLimits(body.limits, "5h", now);
+    const fallback = windowFromLimits(body.limits, "5h", sentAt);
     if (fallback) windows.push(fallback);
   }
   if (!fromSevenDay) {
-    const fallback = windowFromLimits(body.limits, "weekly", now);
+    const fallback = windowFromLimits(body.limits, "weekly", sentAt);
     if (fallback) windows.push(fallback);
   }
 
@@ -215,6 +217,6 @@ export async function fetchQuota(credential, options = {}) {
     windows,
     error: null,
     ok: true,
-    updatedAt: new Date(now).toISOString(),
+    updatedAt: new Date(sentAt).toISOString(),
   };
 }
