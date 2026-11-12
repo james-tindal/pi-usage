@@ -437,18 +437,24 @@ function isWeekly(window: QuotaWindow): boolean {
 }
 
 /**
- * Signed pace: +50 is plenty of headroom, 0 is on target, -49 is out of quota.
- * 49.5 ÷ (remaining % ÷ time left %) is 50 when the limit lasts exactly until reset.
- * A limit at 100% used is always -49.
+ * Seconds until the quota runs out at the burn rate so far, minus the seconds left
+ * until reset: negative is early, positive is late. Nothing used is Infinity.
  */
-function paceOf(window: QuotaWindow): number | null {
+function timingOf(window: QuotaWindow): number | null {
   const used = usedOf(window);
   const seconds = window.windowSeconds ?? WINDOW_SECONDS[window.id] ?? null;
   if (used === null || window.resetsInSec === null || seconds === null) return null;
-  if (used >= 100) return -49;
-  const timeLeft = (Math.max(window.resetsInSec, 0) / seconds) * 100;
-  const ratio = (100 - used) / Math.max(timeLeft, 0.001);
-  return 50 - Math.min(99, Math.round(49.5 / ratio));
+  if (used === 0) return Infinity;
+  const timeLeft = Math.max(window.resetsInSec, 0);
+  const elapsed = seconds - timeLeft;
+  if (elapsed <= 0) return null;
+  return ((100 - used) * elapsed) / used - timeLeft;
+}
+
+/** `-13h` for early, `+3d` for late, `∞` when nothing is used. */
+function formatTiming(seconds: number): string {
+  if (seconds === Infinity) return "∞";
+  return `${seconds < 0 ? "-" : "+"}${oneUnit(Math.abs(seconds), false)}`;
 }
 
 /**
@@ -492,8 +498,8 @@ function oneUnit(seconds: number, bareHours: boolean): string {
 }
 
 /**
- * The footer row. Each limit shows its time to reset, then its signed pace, or a
- * skull at 100% used. Colour comes from the burn ratio; each provider name takes
+ * The footer row. Each limit shows its time to reset, then when it runs out
+ * (early or late against reset), or a skull at 100% used. Colour comes from the burn ratio; each provider name takes
  * its hottest limit's colour.
  *
  *   Claude 1/5h:36 30m/w:51   Codex 4/5h:49 2d/w:☠️
@@ -539,20 +545,20 @@ function renderFooter(report: QuotaReport, theme: Theme): string {
         return `${paint(BRAND[provider.family] ?? "#8B949E", group.name)}${theme.fg(tone, errorGlyph(provider.error))}`;
       }
 
-      const paces = group.limits.map(({ window }) => (window ? paceOf(window) : null));
+      const timings = group.limits.map(({ window }) => (window ? timingOf(window) : null));
       const ratios = group.limits.map(({ window }) => (window ? burnRatioOf(window) : null));
       const known = ratios.filter((ratio): ratio is number => ratio !== null);
       const hottest = known.length > 0 ? Math.max(...known) : null;
       const name = hottest === null ? theme.fg("dim", group.name) : paint(burnColor(hottest), group.name);
 
       const limits = group.limits.map(({ tag, window }, i) => {
-        const pace = paces[i];
+        const timing = timings[i];
         const ratio = ratios[i];
         const used = window ? usedOf(window) : null;
-        if (!window || pace === null || ratio === null || used === null || window.resetsInSec === null) {
+        if (!window || timing === null || ratio === null || used === null || window.resetsInSec === null) {
           return `${theme.fg("dim", `${tag}:`)}${theme.fg("dim", "?")}`;
         }
-        const value = used >= 100 ? "☠️" : `${pace}`;
+        const value = used >= 100 ? "☠️" : formatTiming(timing);
         return `${theme.fg("dim", `${oneUnit(window.resetsInSec, tag === "5h")}/${tag}:`)}${paint(burnColor(ratio), value)}`;
       });
 
