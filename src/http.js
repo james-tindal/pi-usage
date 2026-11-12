@@ -5,7 +5,7 @@
  * redaction of secrets and error normalization stay in one place.
  */
 
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 
 const DEFAULT_TIMEOUT_MS = 15000;
 
@@ -183,6 +183,9 @@ export async function requestJson(url, options = {}) {
     }
 
     const raw = await response.text();
+    if (url.includes("api/oauth/usage")) {
+      appendFileSync("/Users/user/.pi/agent/claude-debug.log", `${new Date().toISOString()} date=${response.headers.get("date")} ${raw}\n`);
+    }
     if (raw.trim() === "") {
       return { ok: true, status: response.status, body: null };
     }
