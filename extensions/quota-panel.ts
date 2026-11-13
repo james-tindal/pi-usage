@@ -558,8 +558,8 @@ function renderFooter(report: QuotaReport, theme: Theme, thresholds: ColorThresh
           return `${paint("#FFFFFF", `${tag}:`)}${paint("#FFFFFF", "?")}`;
         }
         const value = used >= 100 ? "☠️" : formatTiming(timing);
-        const countdown = window.unopened ? (window.windowSeconds ?? WINDOW_SECONDS[window.id]) : window.resetsInSec;
-        return `${paint("#FFFFFF", `${oneUnit(countdown, tag === "5h")}/${tag}:`)}${paint(earlyColor(fraction, thresholds), value)}`;
+        const label = window.unopened ? `${tag}:` : `${oneUnit(window.resetsInSec, tag === "5h")}/${tag}:`;
+        return `${paint("#FFFFFF", label)}${paint(earlyColor(fraction, thresholds), value)}`;
       });
 
       return `${name} ${limits.join(" ")}`;
