@@ -15,6 +15,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,7 +73,7 @@ export async function connectDaemon(handlers, options = {}) {
       if (!isNotRunning(error)) throw error;
       if (!spawned) {
         spawned = true;
-        spawnDaemon((failure) => {
+        spawnDaemon(socketPath, (failure) => {
           spawnFailure = failure;
         });
       }
@@ -186,10 +187,16 @@ function isNotRunning(error) {
 /**
  * Start the daemon detached, so it outlives the window that started it.
  *
+ * The daemon's stdout and stderr go to daemon-startup.log beside the socket,
+ * so a startup failure leaves a trace.
+ *
+ * @param {string} socketPath
  * @param {(error: Error) => void} onFailure
  */
-function spawnDaemon(onFailure) {
-  const child = spawn(process.execPath, [DAEMON_PATH], { detached: true, stdio: "ignore" });
+function spawnDaemon(socketPath, onFailure) {
+  const out = openSync(join(dirname(socketPath), "daemon-startup.log"), "a", 0o600);
+  const child = spawn(process.execPath, [DAEMON_PATH], { detached: true, stdio: ["ignore", out, out] });
+  closeSync(out);
   child.once("error", onFailure);
   child.unref();
 }
