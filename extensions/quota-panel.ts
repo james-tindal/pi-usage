@@ -2674,7 +2674,10 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
       },
       onEvent: (message) => applyDaemonEvent(message as { type: string; family: string; active?: boolean; message?: string }),
       onClose: () => {
-        if (daemon === client) daemon = null;
+        if (daemon !== client) return;
+        daemon = null;
+        if (disposed || !activeCtx) return;
+        void connectToDaemon(activeCtx).catch((error) => activeCtx?.ui.notify(`quota daemon: ${(error as Error).message}`, "error"));
       },
       onError: (error) => activeCtx?.ui.notify(`quota daemon: ${error.message}`, "error"),
     });
