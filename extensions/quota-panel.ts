@@ -2329,6 +2329,8 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
   const fetching = new Set<string>();
   /** The connection to the quota daemon, while a surface or the overlay needs it. */
   let daemon: Awaited<ReturnType<typeof connectDaemon>> | null = null;
+  /** Set when the window reconnects after a drop; cleared by the next report. A second drop before a report gives up. */
+  let retryingDaemon = false;
   /** The Pi context the daemon's renewal requests run under. */
   let activeCtx: UiContext | null = null;
   let localStatsInFlight: Promise<void> | null = null;
@@ -2667,7 +2669,10 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
     if (daemon) return daemon;
     const connect = dependencies.connectDaemon ?? connectDaemon;
     const client = await connect({
-      onReport: (message) => applyDaemonReport((message as { report: QuotaReport }).report),
+      onReport: (message) => {
+        retryingDaemon = false;
+        applyDaemonReport((message as { report: QuotaReport }).report);
+      },
       onRenew: (provider) => {
         if (!activeCtx) throw new Error("no Pi session context to renew with");
         return renewToken(activeCtx, provider);
@@ -2677,6 +2682,11 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
         if (daemon !== client) return;
         daemon = null;
         if (disposed || !activeCtx) return;
+        if (retryingDaemon) {
+          activeCtx.ui.notify("quota daemon: dropped again before reporting; not restarting", "error");
+          return;
+        }
+        retryingDaemon = true;
         void connectToDaemon(activeCtx).catch((error) => activeCtx?.ui.notify(`quota daemon: ${(error as Error).message}`, "error"));
       },
       onError: (error) => activeCtx?.ui.notify(`quota daemon: ${error.message}`, "error"),
