@@ -432,6 +432,20 @@ export function checkFreshness(credential, now = Date.now()) {
 }
 
 /**
+ * The environment a Claude quota fetch should use. When Pi holds an Anthropic OAuth
+ * login, Pi's own token is the one to quote, so the Claude source is forced to `pi`.
+ *
+ * @param {Record<string, string | undefined>} env
+ * @param {string} [home]
+ * @returns {Record<string, string | undefined>}
+ */
+export function claudeEnvForPiLogin(env, home) {
+  const { credentials } = loadPiCredentials({ env, home });
+  const hasPiLogin = credentials.some((credential) => credential.provider === "anthropic" && credential.kind === "oauth");
+  return hasPiLogin ? { ...env, PI_QUOTA_CLAUDE_SOURCE: "pi" } : env;
+}
+
+/**
  * Sanity check used by diagnostics: confirm the store exists and is a plain file.
  *
  * @param {string} path

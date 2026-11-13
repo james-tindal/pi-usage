@@ -22,6 +22,7 @@ import { runOmarchyCommand } from "../src/cli/commands/omarchy.js";
 import { runStatsCommand } from "../src/cli/commands/stats.js";
 import { explainLines, resolveFamilies } from "../src/cli/explain.js";
 import { err, out } from "../src/cli/output.js";
+import { claudeEnvForPiLogin } from "../src/auth/pi-auth.js";
 import { collectQuota, enabledFamilies, normalizeClaudeSourceMode } from "../src/engine.js";
 import { redact } from "../src/http.js";
 import { mergeLastGood } from "../src/sticky.js";
@@ -185,6 +186,7 @@ async function main() {
         : undefined;
       const loadFresh = () =>
         collectQuota({
+          env: claudeEnvForPiLogin(process.env),
           families: everyFamily,
           timeoutMs: args.timeoutMs,
           refresh,
@@ -216,7 +218,7 @@ async function main() {
     explicit,
   });
   const load = () =>
-    collectQuota({ families: selected, explicit, timeoutMs: args.timeoutMs, refresh, force: args.force, localStats: LOCAL_STATS });
+    collectQuota({ env: claudeEnvForPiLogin(process.env), families: selected, explicit, timeoutMs: args.timeoutMs, refresh, force: args.force, localStats: LOCAL_STATS });
 
   let report;
   let cached = false;

@@ -22,7 +22,7 @@ import { createConnection, createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { checkFreshness, loadPiCredentials } from "./auth/pi-auth.js";
+import { checkFreshness, claudeEnvForPiLogin, loadPiCredentials } from "./auth/pi-auth.js";
 import { mergeReportIntoCache, resolveCachePath, writeCache } from "./cache.js";
 import { collectFamily as collectEngineFamily, FAMILIES, normalizeClaudeSourceMode } from "./engine.js";
 import { readRefreshState, resolveFamilyTtls, staleFamilies, writeRefreshState } from "./refresh.js";
@@ -200,9 +200,7 @@ export async function startDaemon(options = {}) {
       if (!renewed) throw new Error(`the ${provider} token has expired and no window renewed it`);
     }
     // A Pi OAuth login for Claude means Pi's own token is the one to quote.
-    const fetchEnv = family === "claude" && hasPiOAuthCredential("anthropic")
-      ? { ...env, PI_QUOTA_CLAUDE_SOURCE: "pi" }
-      : env;
+    const fetchEnv = family === "claude" ? claudeEnvForPiLogin(env, home) : env;
     const collected = await collect(family, { env: fetchEnv, home, localStats: false });
     const fragment = mergeLastGood(collected, { env: fetchEnv, home }).report;
     return {
@@ -215,12 +213,6 @@ export async function startDaemon(options = {}) {
   function hasExpiredCredential(family) {
     const { credentials } = loadPiCredentials({ env, home });
     return credentials.some((credential) => credential.family === family && !checkFreshness(credential).fresh);
-  }
-
-  /** @param {string} provider */
-  function hasPiOAuthCredential(provider) {
-    const { credentials } = loadPiCredentials({ env, home });
-    return credentials.some((credential) => credential.provider === provider && credential.kind === "oauth");
   }
 
   /** @param {Record<string, unknown>} message */
