@@ -1,13 +1,18 @@
 #!/usr/bin/env node
 /**
- * pi-quota daemon: the one process that owns the shared quota report.
+ * pi-quota daemon: the one process that fetches and owns the shared quota report.
  *
- * Pi windows connect over a Unix socket beside the report cache. The daemon decides
- * when a family is due and asks one connected window to fetch it: only a window
- * holds Pi's OAuth tokens, so the daemon never fetches. A returned result is merged
- * into the report, written to usage.json and refresh-state.json, and broadcast to
- * every window. Once the last window has gone for the idle grace period, the daemon
- * exits. The cache it leaves behind is what the next daemon starts from.
+ * The daemon decides when a family is due (its own clock), fetches it through the
+ * engine, and merges the result into the report. It writes usage.json and
+ * refresh-state.json, and broadcasts the report to every connected Pi window.
+ *
+ * Pi's own OAuth tokens expire, and only a Pi window can renew them (through
+ * `getProviderAuth`). So before fetching a family whose Pi token has expired, the
+ * daemon asks one connected window to renew it, then reads the renewed token from
+ * auth.json itself. Tokens never cross the socket.
+ *
+ * The daemon exits once the last window has been gone for the idle grace period.
+ * The cache it leaves behind is what the next daemon starts from.
  *
  * See daemon-client.js for the wire format.
  */
@@ -17,17 +22,22 @@ import { createConnection, createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { resolveCachePath, writeCache } from "./cache.js";
-import { FAMILIES, normalizeClaudeSourceMode } from "./engine.js";
-import { mergeReports, readRefreshState, resolveFamilyTtls, staleFamilies, writeRefreshState } from "./refresh.js";
+import { checkFreshness, loadPiCredentials } from "./auth/pi-auth.js";
+import { mergeReportIntoCache, resolveCachePath, writeCache } from "./cache.js";
+import { collectFamily as collectEngineFamily, FAMILIES, normalizeClaudeSourceMode } from "./engine.js";
+import { readRefreshState, resolveFamilyTtls, staleFamilies, writeRefreshState } from "./refresh.js";
 import { resolveSocketPath } from "./daemon-client.js";
+import { mergeLastGood } from "./sticky.js";
 
 /** How often the schedule is checked. Each family still waits for its own clock. */
 export const TICK_MS = 60_000;
-/** How long a window may hold a fetch before the daemon moves it to another window. */
-export const FETCH_TIMEOUT_MS = 30_000;
 /** How long the daemon waits after the last window leaves before it exits. */
 export const IDLE_EXIT_MS = 10_000;
+/** How long a window may take to renew a token before the fetch is abandoned. */
+export const RENEW_TIMEOUT_MS = 30_000;
+
+/** The Pi login whose OAuth token expires and has to be renewed through a window. */
+const RENEWABLE_PROVIDER_BY_FAMILY = { claude: "anthropic", codex: "openai-codex" };
 
 /**
  * Run the daemon. Resolves to `null` when another daemon already owns the socket.
@@ -37,34 +47,41 @@ export const IDLE_EXIT_MS = 10_000;
  *   env?: Record<string, string | undefined>,
  *   home?: string,
  *   tickMs?: number,
- *   fetchTimeoutMs?: number,
  *   idleExitMs?: number,
+ *   renewTimeoutMs?: number,
+ *   collectFamily?: (family: string, options: object) => Promise<any>,
  * }} [options]
  * @returns {Promise<{ socketPath: string, stop: () => void } | null>}
  */
 export async function startDaemon(options = {}) {
+  const env = options.env ?? process.env;
+  const home = options.home;
   const cachePath = resolveCachePath(options);
   const socketPath = resolveSocketPath(options);
-  const logPath = join(dirname(cachePath), "daemon.log");
-  mkdirSync(dirname(cachePath), { recursive: true, mode: 0o700 });
+  const dir = dirname(cachePath);
+  const logPath = join(dir, "daemon.log");
+  const statePath = join(dir, "refresh-state.json");
   const tickMs = options.tickMs ?? TICK_MS;
-  const fetchTimeoutMs = options.fetchTimeoutMs ?? FETCH_TIMEOUT_MS;
   const idleExitMs = options.idleExitMs ?? IDLE_EXIT_MS;
+  const renewTimeoutMs = options.renewTimeoutMs ?? RENEW_TIMEOUT_MS;
+  const collect = options.collectFamily ?? collectEngineFamily;
   const ttls = resolveFamilyTtls({ families: FAMILIES });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
 
   const stored = readStoredReport(cachePath);
   let report = stored.report;
   let cacheKey = stored.key;
-  const statePath = join(dirname(cachePath), "refresh-state.json");
   const fetchedAtMs = { ...readRefreshState({ statePath }).fetchedAtMs };
 
-  /** @type {Map<number, { id: number, socket: import("node:net").Socket, families: Set<string>, unavailable: Set<string>, unresponsive: boolean }>} */
+  /** @type {Map<number, { id: number, socket: import("node:net").Socket, families: Set<string> }>} */
   const clients = new Map();
-  /** family -> the window it was asked of, and the timer that gives up on it */
-  /** @type {Map<string, { client: { id: number }, timer: ReturnType<typeof setTimeout> }>} */
-  const pending = new Map();
-  /** families a window asked to refresh now, regardless of their clocks */
-  const forced = new Set();
+  /** families being fetched right now */
+  const running = new Set();
+  /** provider -> the renewal in progress for it */
+  const renewals = new Map();
+  /** provider -> the function that settles the renewal waiting on a window's answer */
+  /** @type {Map<string, { resolve: (renewed: boolean) => void, timer: ReturnType<typeof setTimeout> }>} */
+  const renewWaiters = new Map();
   let nextClientId = 1;
   let tickTimer = null;
   let idleTimer = null;
@@ -74,22 +91,13 @@ export async function startDaemon(options = {}) {
   const bound = await bindSocket(server, socketPath, logPath);
   if (!bound) return null;
 
-  tickTimer = setInterval(() => {
-    for (const client of clients.values()) client.unavailable.clear();
-    dispatch();
-  }, tickMs);
+  tickTimer = setInterval(dispatch, tickMs);
   scheduleIdle();
   log(logPath, `listening on ${socketPath}`);
 
   /** @param {import("node:net").Socket} socket */
   function onConnection(socket) {
-    const client = {
-      id: nextClientId++,
-      socket,
-      families: new Set(),
-      unavailable: new Set(),
-      unresponsive: false,
-    };
+    const client = { id: nextClientId++, socket, families: new Set() };
     clients.set(client.id, client);
     cancelIdle();
 
@@ -109,7 +117,7 @@ export async function startDaemon(options = {}) {
     socket.on("close", () => dropClient(client));
   }
 
-  /** @param {{ id: number, socket: import("node:net").Socket, families: Set<string>, unavailable: Set<string>, unresponsive: boolean }} client @param {string} line */
+  /** @param {{ id: number, socket: import("node:net").Socket, families: Set<string> }} client @param {string} line */
   function handleLine(client, line) {
     try {
       handleMessage(client, JSON.parse(line));
@@ -121,7 +129,7 @@ export async function startDaemon(options = {}) {
     }
   }
 
-  /** @param {{ id: number, socket: import("node:net").Socket, families: Set<string>, unavailable: Set<string>, unresponsive: boolean }} client @param {any} message */
+  /** @param {{ id: number, socket: import("node:net").Socket, families: Set<string> }} client @param {any} message */
   function handleMessage(client, message) {
     switch (message.type) {
       case "hello":
@@ -133,91 +141,147 @@ export async function startDaemon(options = {}) {
         client.families = new Set(message.families);
         dispatch();
         return;
-      case "refresh":
-        if (message.force) for (const family of client.families) forced.add(family);
-        dispatch();
+      case "renewed":
+        settleRenewal(message.provider, true, "renewed");
         return;
-      case "result":
-        if (!settle(client, message.family)) return;
-        client.unresponsive = false;
-        forced.delete(message.family);
-        acceptResult(message.family, message.fragment, message.claudeSource);
-        dispatch();
-        return;
-      case "error":
-        if (!settle(client, message.family)) return;
-        client.unresponsive = false;
-        client.unavailable.add(message.family);
-        log(logPath, `${message.family} fetch failed on client ${client.id}: ${message.message}`);
-        dispatch();
+      case "renew-failed":
+        settleRenewal(message.provider, false, message.message);
         return;
       default:
         throw new Error(`unknown message type ${message.type}`);
     }
   }
 
-  /** Clears the timer for a family this window was asked to fetch. */
-  function settle(client, family) {
-    const entry = pending.get(family);
-    if (!entry || entry.client.id !== client.id) return false;
-    clearTimeout(entry.timer);
-    pending.delete(family);
-    return true;
-  }
-
-  /** Families due now: stale by their clocks, or forced, and at least one window declares them. */
+  /** Families due now: stale by their clocks, and declared by at least one window. */
   function dueFamilies() {
     const declared = new Set();
     for (const client of clients.values()) for (const family of client.families) declared.add(family);
     const stale = staleFamilies({ fetchedAtMs, ttls, families: [...declared], now: Date.now() });
-    return [...new Set([...stale, ...forced])].filter((family) => declared.has(family));
+    return stale;
   }
 
   function dispatch() {
     if (stopping) return;
     for (const family of dueFamilies()) {
-      if (pending.has(family)) continue;
-      const client = eligibleClient(family);
-      if (client) startFetch(client, family);
+      if (running.has(family)) continue;
+      startFetch(family);
     }
   }
 
-  /** The first connected window that declares the family and has not gone quiet or failed on it. */
-  function eligibleClient(family) {
-    for (const client of clients.values()) {
-      if (client.families.has(family) && !client.unresponsive && !client.unavailable.has(family)) return client;
-    }
-    return null;
+  /** @param {string} family */
+  function startFetch(family) {
+    running.add(family);
+    broadcast({ type: "fetching", family, active: true });
+    void (async () => {
+      try {
+        const result = await fetchFamily(family);
+        acceptResult(family, result);
+        broadcast({ type: "family-ok", family });
+      } catch (error) {
+        // The family keeps its old clock, so the next tick tries again.
+        log(logPath, `${family} fetch failed: ${error.message}`);
+        broadcast({ type: "family-error", family, message: error.message });
+      } finally {
+        running.delete(family);
+        broadcast({ type: "fetching", family, active: false });
+      }
+    })();
   }
 
-  function startFetch(client, family) {
-    const timer = setTimeout(() => {
-      pending.delete(family);
-      client.unresponsive = true;
-      log(logPath, `client ${client.id} did not answer the ${family} fetch within ${fetchTimeoutMs} ms`);
-      dispatch();
-    }, fetchTimeoutMs);
-    pending.set(family, { client, timer });
-    send(client, { type: "fetch", family });
+  /**
+   * Renew the family's Pi token first if it has expired, then fetch it.
+   *
+   * @param {string} family
+   */
+  async function fetchFamily(family) {
+    const provider = RENEWABLE_PROVIDER_BY_FAMILY[family];
+    if (provider && hasExpiredCredential(family)) {
+      const renewed = await requestRenewal(provider);
+      if (!renewed) throw new Error(`the ${provider} token has expired and no window renewed it`);
+    }
+    // A Pi OAuth login for Claude means Pi's own token is the one to quote.
+    const fetchEnv = family === "claude" && hasPiOAuthCredential("anthropic")
+      ? { ...env, PI_QUOTA_CLAUDE_SOURCE: "pi" }
+      : env;
+    const collected = await collect(family, { env: fetchEnv, home, localStats: false });
+    const fragment = mergeLastGood(collected, { env: fetchEnv, home }).report;
+    return {
+      fragment,
+      claudeSource: family === "claude" ? normalizeClaudeSourceMode(fetchEnv.PI_QUOTA_CLAUDE_SOURCE) : undefined,
+    };
+  }
+
+  /** @param {string} family */
+  function hasExpiredCredential(family) {
+    const { credentials } = loadPiCredentials({ env, home });
+    return credentials.some((credential) => credential.family === family && !checkFreshness(credential).fresh);
+  }
+
+  /** @param {string} provider */
+  function hasPiOAuthCredential(provider) {
+    const { credentials } = loadPiCredentials({ env, home });
+    return credentials.some((credential) => credential.provider === provider && credential.kind === "oauth");
+  }
+
+  /** @param {Record<string, unknown>} message */
+  function broadcast(message) {
+    for (const client of clients.values()) send(client, message);
+  }
+
+  /**
+   * Ask one connected window to renew the provider's Pi token. Resolves to whether
+   * a window confirmed the renewal before the timeout.
+   *
+   * @param {string} provider
+   * @returns {Promise<boolean>}
+   */
+  function requestRenewal(provider) {
+    const existing = renewals.get(provider);
+    if (existing) return existing;
+    const client = clients.values().next().value;
+    if (!client) return Promise.resolve(false);
+    const renewal = new Promise((resolvePromise) => {
+      const timer = setTimeout(() => {
+        renewWaiters.delete(provider);
+        log(logPath, `no window answered the ${provider} renewal within ${renewTimeoutMs} ms`);
+        resolvePromise(false);
+      }, renewTimeoutMs);
+      renewWaiters.set(provider, { resolve: resolvePromise, timer });
+      send(client, { type: "renew", provider });
+    }).finally(() => renewals.delete(provider));
+    renewals.set(provider, renewal);
+    return renewal;
+  }
+
+  /**
+   * @param {string} provider
+   * @param {boolean} renewed
+   * @param {string} detail
+   */
+  function settleRenewal(provider, renewed, detail) {
+    const waiter = renewWaiters.get(provider);
+    if (!waiter) return;
+    clearTimeout(waiter.timer);
+    renewWaiters.delete(provider);
+    if (!renewed) log(logPath, `${provider} renewal failed: ${detail}`);
+    waiter.resolve(renewed);
   }
 
   /**
    * Merge one family's fresh result into the report, persist it and tell every window.
    *
    * @param {string} family
-   * @param {unknown} fragment
-   * @param {string | undefined} claudeSource
+   * @param {{ fragment: any, claudeSource: string | undefined }} result
    */
-  function acceptResult(family, fragment, claudeSource) {
-    const kept = report ? { ...report, providers: report.providers.filter((provider) => provider.family !== family) } : null;
-    report = mergeReports([kept, fragment], { families: FAMILIES });
+  function acceptResult(family, { fragment, claudeSource }) {
+    report = mergeReportIntoCache(report, fragment);
     fetchedAtMs[family] = Date.now();
     if (family === "claude" && claudeSource !== undefined) {
-      cacheKey = `claude-source:${normalizeClaudeSourceMode(claudeSource)}`;
+      cacheKey = `claude-source:${claudeSource}`;
     }
     writeRefreshState({ fetchedAtMs }, { statePath });
     writeCache(report, { path: cachePath, key: cacheKey, fetchedAtMs, freshFamilies: [family] });
-    for (const client of clients.values()) send(client, { type: "report", report, fetchedAtMs });
+    broadcast({ type: "report", report, fetchedAtMs });
   }
 
   /** @param {{ socket: import("node:net").Socket }} client @param {Record<string, unknown>} message */
@@ -229,13 +293,7 @@ export async function startDaemon(options = {}) {
   /** @param {{ id: number }} client */
   function dropClient(client) {
     if (!clients.delete(client.id)) return;
-    for (const [family, entry] of pending) {
-      if (entry.client.id !== client.id) continue;
-      clearTimeout(entry.timer);
-      pending.delete(family);
-    }
     if (clients.size === 0) scheduleIdle();
-    else dispatch();
   }
 
   function scheduleIdle() {
@@ -252,8 +310,8 @@ export async function startDaemon(options = {}) {
     stopping = true;
     clearInterval(tickTimer);
     cancelIdle();
-    for (const entry of pending.values()) clearTimeout(entry.timer);
-    pending.clear();
+    for (const waiter of renewWaiters.values()) clearTimeout(waiter.timer);
+    renewWaiters.clear();
     server.close();
     removeFile(socketPath);
     log(logPath, "stopped: no windows connected");

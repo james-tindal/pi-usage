@@ -3,12 +3,15 @@
  * starts the daemon when nothing is listening.
  *
  * Wire format: one JSON object per line over a Unix socket.
- *   window -> daemon: hello {families}, families {families}, refresh {force},
- *                     result {family, fragment, claudeSource}, error {family, message}
- *   daemon -> window: report {report, fetchedAtMs}, fetch {family}
+ *   window -> daemon: hello {families}, families {families},
+ *                     renewed {provider}, renew-failed {provider, message}
+ *   daemon -> window: report {report, fetchedAtMs}, renew {provider},
+ *                     fetching {family, active}, family-ok {family},
+ *                     family-error {family, message}
  *
- * A window that receives `fetch` runs its own fetch (it holds Pi's OAuth tokens)
- * and answers with `result` or `error`. The daemon never fetches.
+ * The daemon does all fetching. A window's only job for the daemon is to renew a
+ * Pi OAuth token when the daemon asks, because only a window can call Pi's
+ * `getProviderAuth`.
  */
 
 import { spawn } from "node:child_process";
@@ -46,7 +49,8 @@ export class DaemonUnavailableError extends Error {
  *
  * @param {{
  *   onReport: (message: { report: unknown, fetchedAtMs: Record<string, number> }) => void,
- *   onFetch: (family: string) => Promise<{ fragment: unknown, claudeSource?: string }>,
+ *   onRenew: (provider: string) => Promise<void>,
+ *   onEvent: (message: { type: string, family: string, active?: boolean, message?: string }) => void,
  *   onClose: () => void,
  *   onError: (error: Error) => void,
  * }} handlers
@@ -68,8 +72,8 @@ export async function connectDaemon(handlers, options = {}) {
       if (!isNotRunning(error)) throw error;
       if (!spawned) {
         spawned = true;
-        spawnDaemon((error) => {
-          spawnFailure = error;
+        spawnDaemon((failure) => {
+          spawnFailure = failure;
         });
       }
       if (Date.now() >= deadline) {
@@ -85,7 +89,6 @@ export async function connectDaemon(handlers, options = {}) {
  * @typedef {{
  *   hello: (families: string[]) => void,
  *   declare: (families: string[]) => void,
- *   requestRefresh: (force: boolean) => void,
  *   close: () => void,
  * }} DaemonClient
  */
@@ -94,7 +97,8 @@ export async function connectDaemon(handlers, options = {}) {
  * @param {import("node:net").Socket} socket
  * @param {{
  *   onReport: (message: unknown) => void,
- *   onFetch: (family: string) => Promise<{ fragment: unknown, claudeSource?: string }>,
+ *   onRenew: (provider: string) => Promise<void>,
+ *   onEvent: (message: unknown) => void,
  *   onClose: () => void,
  *   onError: (error: Error) => void,
  * }} handlers
@@ -130,20 +134,24 @@ function createClient(socket, handlers) {
       handlers.onReport(message);
       return;
     }
-    if (message.type === "fetch") {
-      void answerFetch(message.family);
+    if (message.type === "renew") {
+      void answerRenew(message.provider);
+      return;
+    }
+    if (message.type === "fetching" || message.type === "family-ok" || message.type === "family-error") {
+      handlers.onEvent(message);
       return;
     }
     socket.destroy(new Error(`daemon sent an unknown message type: ${message.type}`));
   }
 
-  /** @param {string} family */
-  async function answerFetch(family) {
+  /** @param {string} provider */
+  async function answerRenew(provider) {
     try {
-      const { fragment, claudeSource } = await handlers.onFetch(family);
-      send({ type: "result", family, fragment, claudeSource });
+      await handlers.onRenew(provider);
+      send({ type: "renewed", provider });
     } catch (error) {
-      send({ type: "error", family, message: error?.message ?? String(error) });
+      send({ type: "renew-failed", provider, message: error?.message ?? String(error) });
     }
   }
 
@@ -156,7 +164,6 @@ function createClient(socket, handlers) {
   return {
     hello: (families) => send({ type: "hello", families }),
     declare: (families) => send({ type: "families", families }),
-    requestRefresh: (force) => send({ type: "refresh", force }),
     close: () => socket.end(),
   };
 }
