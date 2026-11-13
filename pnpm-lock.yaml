@@ -1,0 +1,22 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      jectable:
+        specifier: ^1.0.4
+        version: 1.0.4
+
+packages:
+
+  jectable@1.0.4:
+    resolution: {integrity: sha512-Z5vZ1rEHbLu47niQxMlXiPAyFSvlcqjjfL/PB/AbNARPjSLRzgCYjfj6ZVInuzpIMPWthpKotDV/7yF8PZXfkQ==}
+
+snapshots:
+
+  jectable@1.0.4: {}
