@@ -52,7 +52,7 @@ function windowFromRateLimit(window, fallbackId, now) {
     : parseResetSeconds(window.reset_after_seconds, now);
 
   // An unused window has not started: the server reports a full window until use.
-  const unopened = used === 0 && windowSeconds !== null && finiteNumber(window.reset_after_seconds) === windowSeconds;
+  const unopened = used === 0 && windowSeconds !== null && finiteNumber(window.reset_after_seconds) >= windowSeconds;
 
   return { ...buildWindow({
     id,
