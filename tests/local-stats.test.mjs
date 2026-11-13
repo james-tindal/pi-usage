@@ -1311,7 +1311,7 @@ test("the stats command rebuilds the totals and reports it", async () => {
     return true;
   };
   try {
-    assert.equal(runStatsCommand({ rebuild: true, historyDir: tree.historyDir }), 0);
+    assert.equal(runStatsCommand({ rebuild: true, historyDir: tree.historyDir, cachePath: tree.cachePath }), 0);
   } finally {
     process.stdout.write = original;
   }
