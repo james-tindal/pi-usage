@@ -193,6 +193,7 @@ export async function fetchQuota(credential, options = {}) {
   if (fromFiveHour && fromFiveHour.resetsAt === null) fromFiveHour.unopened = true;
   if (fromFiveHour) logCountdown("claude", fiveHour, fromFiveHour);
   const fromSevenDay = sevenDay ? windowFromObject(sevenDay, "weekly", "Weekly window", overageNote, now) : null;
+  if (fromSevenDay && fromSevenDay.resetsAt === null) fromSevenDay.unopened = true;
   if (fromFiveHour) windows.push(fromFiveHour);
   if (fromSevenDay) windows.push(fromSevenDay);
   if (!fromFiveHour) {
