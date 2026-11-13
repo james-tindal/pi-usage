@@ -89,14 +89,15 @@ test("the daemon fetches a due family itself, writes it to usage.json and broadc
   const daemon = await startDaemon(options);
   assert.ok(daemon, "a fresh daemon owns the socket");
   const reports = [];
-  const client = await connectDaemon({
-    onReport: (message) => reports.push(message),
-    onEvent: () => {},
-    onRenew: async () => assert.fail("no token has expired"),
-    onClose: () => {},
-    onError: (error) => assert.fail(error.message),
-  }, options);
+  let client = null;
   try {
+    client = await connectDaemon({
+      onReport: (message) => reports.push(message),
+      onEvent: () => {},
+      onRenew: async () => assert.fail("no token has expired"),
+      onClose: () => {},
+      onError: (error) => assert.fail(error.message),
+    }, options);
     client.hello(["claude"]);
     await waitFor(() => reports.length > 0);
     assert.deepEqual(fetched, ["claude"]);
@@ -107,7 +108,7 @@ test("the daemon fetches a due family itself, writes it to usage.json and broadc
     assert.equal(onDisk.key, "claude-source:auto");
     assert.deepEqual(onDisk.report.providers.map((provider) => provider.family), ["claude"]);
   } finally {
-    client.close();
+    client?.close();
     daemon.stop();
   }
 });
@@ -123,24 +124,25 @@ test("an expired Pi token is renewed by a window before the daemon fetches", asy
   const renewed = [];
   const daemon = await startDaemon(options);
   assert.ok(daemon);
-  const client = await connectDaemon({
-    onReport: () => {},
-    onEvent: () => {},
-    onRenew: async (provider) => {
-      renewed.push(provider);
-      // Pi renews and saves the token; this stands in for that save.
-      writeAnthropicToken(options.authPath, Date.now() + 3_600_000);
-    },
-    onClose: () => {},
-    onError: (error) => assert.fail(error.message),
-  }, options);
+  let client = null;
   try {
+    client = await connectDaemon({
+      onReport: () => {},
+      onEvent: () => {},
+      onRenew: async (provider) => {
+        renewed.push(provider);
+        // Pi renews and saves the token; this stands in for that save.
+        writeAnthropicToken(options.authPath, Date.now() + 3_600_000);
+      },
+      onClose: () => {},
+      onError: (error) => assert.fail(error.message),
+    }, options);
     client.hello(["claude"]);
     await wait(150);
     assert.deepEqual(renewed, ["anthropic"]);
     assert.deepEqual(fetched, ["claude"]);
   } finally {
-    client.close();
+    client?.close();
     daemon.stop();
   }
 });
@@ -155,22 +157,23 @@ test("a family whose token no window renews is not fetched, and the refusal is l
   };
   const daemon = await startDaemon(options);
   assert.ok(daemon);
-  const client = await connectDaemon({
-    onReport: () => {},
-    onEvent: () => {},
-    onRenew: async () => {
-      throw new Error("refused");
-    },
-    onClose: () => {},
-    onError: (error) => assert.fail(error.message),
-  }, options);
+  let client = null;
   try {
+    client = await connectDaemon({
+      onReport: () => {},
+      onEvent: () => {},
+      onRenew: async () => {
+        throw new Error("refused");
+      },
+      onClose: () => {},
+      onError: (error) => assert.fail(error.message),
+    }, options);
     client.hello(["claude"]);
     await wait(150);
     assert.deepEqual(fetched, []);
     assert.ok(logOf(options).includes("anthropic renewal failed: refused"));
   } finally {
-    client.close();
+    client?.close();
     daemon.stop();
   }
 });
@@ -206,21 +209,22 @@ test("a Claude login from Pi is quoted as Pi's own source and keyed as such", as
   };
   const daemon = await startDaemon(options);
   assert.ok(daemon);
-  const client = await connectDaemon({
-    onReport: () => {},
-    onEvent: () => {},
-    onRenew: async () => assert.fail("the token has not expired"),
-    onClose: () => {},
-    onError: (error) => assert.fail(error.message),
-  }, options);
+  let client = null;
   try {
+    client = await connectDaemon({
+      onReport: () => {},
+      onEvent: () => {},
+      onRenew: async () => assert.fail("the token has not expired"),
+      onClose: () => {},
+      onError: (error) => assert.fail(error.message),
+    }, options);
     client.hello(["claude"]);
     await wait(100);
     assert.deepEqual(sources, ["pi"]);
     const onDisk = JSON.parse(readFileSync(options.path, "utf-8"));
     assert.equal(onDisk.key, "claude-source:pi");
   } finally {
-    client.close();
+    client?.close();
     daemon.stop();
   }
 });
@@ -229,20 +233,21 @@ test("a fetch updates only its own family's clock", async () => {
   const options = tempOptions();
   const daemon = await startDaemon(options);
   assert.ok(daemon);
-  const client = await connectDaemon({
-    onReport: () => {},
-    onEvent: () => {},
-    onRenew: async () => {},
-    onClose: () => {},
-    onError: (error) => assert.fail(error.message),
-  }, options);
+  let client = null;
   try {
+    client = await connectDaemon({
+      onReport: () => {},
+      onEvent: () => {},
+      onRenew: async () => {},
+      onClose: () => {},
+      onError: (error) => assert.fail(error.message),
+    }, options);
     client.hello(["codex"]);
     await wait(100);
     const state = JSON.parse(readFileSync(join(dirname(options.path), "refresh-state.json"), "utf-8"));
     assert.deepEqual(Object.keys(state.fetchedAtMs), ["codex"]);
   } finally {
-    client.close();
+    client?.close();
     daemon.stop();
   }
 });
@@ -258,14 +263,15 @@ test("a slow family does not hold up the other families", async () => {
   const daemon = await startDaemon(options);
   assert.ok(daemon);
   const reports = [];
-  const client = await connectDaemon({
-    onReport: (message) => reports.push(message),
-    onEvent: () => {},
-    onRenew: async () => {},
-    onClose: () => {},
-    onError: (error) => assert.fail(error.message),
-  }, options);
+  let client = null;
   try {
+    client = await connectDaemon({
+      onReport: (message) => reports.push(message),
+      onEvent: () => {},
+      onRenew: async () => {},
+      onClose: () => {},
+      onError: (error) => assert.fail(error.message),
+    }, options);
     client.hello(["claude", "codex"]);
     await wait(100);
     const families = reports.at(-1).report.providers.map((provider) => provider.family);
@@ -274,7 +280,7 @@ test("a slow family does not hold up the other families", async () => {
     await wait(100);
     assert.deepEqual(reports.at(-1).report.providers.map((provider) => provider.family).sort(), ["claude", "codex"]);
   } finally {
-    client.close();
+    client?.close();
     daemon.stop();
   }
 });
