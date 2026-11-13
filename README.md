@@ -65,18 +65,6 @@ shuvquota, and it never writes to a credential file.
   `~/.pi/agent/pi-usage/` stores frozen days. Both hold only aggregate counts and
   model names — no prompt text or tool output reaches a cache, a record or the
   report.
-* Nothing is written outside these paths:
-
-  | Path | What |
-  | --- | --- |
-  | `~/.cache/pi-quota/usage.json` | the report cache, with each family's own fetch time |
-  | `~/.cache/pi-quota/local-sessions.json` | per-session-file offsets and open token days |
-  | `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-usage/totals.json`, `tokens-YYYY-MM.json` | frozen token history, plus `.corrupt-<ts>` backups for corrupt files |
-  | `~/.cache/pi-quota/refresh-state.json` | each family's own refresh clock |
-  | `~/.cache/pi-quota/last-published.json`, `last-good.json`, `backoff.json` | sticky snapshots and throttle state |
-  | `~/.config/pi-quota/opencode-cookie` | only after `piquota auth opencode`, mode `600` |
-  | `~/.pi/agent/extensions/*.ts` | only by `install.sh` |
-
 ## Status, verified against the live APIs
 
 | Provider | Source | Endpoint | Result |
@@ -265,7 +253,6 @@ Inside Pi:
 | `/usage panel` | full panel above the editor, pinned across prompts |
 | `/usage hide` | hide the panel/line and stop background refresh until a surface is on again |
 | `/usage status` / `nostatus` | enable/disable the footer status |
-| `/usage refresh` | refresh only |
 | `/usage json` | where the cached report lives |
 
 ### The Pi surface

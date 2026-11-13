@@ -19,7 +19,7 @@
  *   - the footer status is off by default: gentle-pi already owns that line and
  *     truncates it from the end.
  *
- * Command: /usage, with /usage refresh | line | panel | hide | status | nostatus |
+ * Command: /usage, with /usage line | panel | hide | status | nostatus |
  * json. No surface is pinned at session start: the command is on demand.
  */
 
@@ -29,9 +29,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { extractChatGptAccountId, extractExpiresAtMs } from "../src/auth/jwt.js";
-import { mergeReportIntoCache, writeCache } from "../src/cache.js";
-import { normalizeClaudeSourceMode, collectFamily, enabledFamilies, FAMILIES } from "../src/engine.js";
+import { collectFamily, enabledFamilies, FAMILIES } from "../src/engine.js";
 import { historyJson } from "../src/cli/commands/stats.js";
 import { resolveAgentDir, resolveHistoryDir } from "../src/local/history.js";
 import { startLocalStatsWorker } from "../src/local/worker.js";
@@ -39,9 +37,8 @@ import { publishRecords } from "../src/omarchy/publish.js";
 import { buildRecords } from "../src/omarchy/record.js";
 import { skippedFamilies } from "../src/cli/commands/omarchy.js";
 import { isKeyRelease, matchesKey, matchesPrintable } from "../src/overlay-keys.js";
-import { mergeLastGood } from "../src/sticky.js";
 import { withCountdown } from "../src/model.js";
-import { readRefreshState, resolveFamilyTtls, staleFamilies, writeRefreshState } from "../src/refresh.js";
+import { connectDaemon } from "../src/daemon-client.js";
 
 // The in-process collector does not pass through the CLI's sticky layer, so this
 // extension applies the same last-good merge as the CLI before painting or publishing.
@@ -53,14 +50,6 @@ const WIDGET_KEY = "quota-line";
 const RAIL_KEY = "quota";
 // Symbol shared with gentle-pi's runtime sidebar state registry.
 const SIDEBAR_STATE_KEY = Symbol.for("gentle-pi.experimental-sidebar.state");
-const REFRESH_MS = Number(process.env.PI_QUOTA_REFRESH_MS) || 300_000;
-const AGENT_END_DEBOUNCE_MS = 1_500;
-/** The report cache is keyed by the Claude source its numbers came from. */
-const CLAUDE_SOURCE_CACHE_PREFIX = "claude-source:";
-
-function cacheKeyFor(source: string): string {
-  return `${CLAUDE_SOURCE_CACHE_PREFIX}${normalizeClaudeSourceMode(source)}`;
-}
 
 type QuotaWindow = {
   id: string;
@@ -165,6 +154,7 @@ type ExtensionDependencies = {
   loadHistory?: (month: string | null) => Promise<HistoryPayload> | HistoryPayload;
   publishOmarchy?: (report: QuotaReport, prune: boolean) => void;
   railPatcherPath?: string;
+  connectDaemon?: typeof connectDaemon;
   settingsPath?: string;
 };
 
@@ -1305,8 +1295,6 @@ type UsageOverlayOptions = {
    */
   getErrors: () => string[];
   isRefreshing: () => boolean;
-  /** Run the same forced refresh `/usage` always ran, in the background. */
-  refresh: () => void;
   /**
    * Ask the extension to read one month in-process (null: current month). The
    * request id comes back with the answer, so a slow read cannot apply a month
@@ -1338,7 +1326,6 @@ const NOW_HINTS: ReadonlyArray<readonly [string, string]> = [
   ["pgup/pgdn", "page"],
   ["g/G home/end", "top/end"],
   ["wheel", "scroll"],
-  ["r", "refresh"],
   ["tab/1/2", "history"],
   ["esc/q", "close"],
 ];
@@ -1351,7 +1338,6 @@ const HISTORY_HINTS: ReadonlyArray<readonly [string, string]> = [
   ["pgup/pgdn", "page"],
   ["g/G home/end", "top/end"],
   ["wheel", "scroll"],
-  ["r", "refresh"],
   ["tab/1/2", "now"],
   ["esc/q", "close"],
 ];
@@ -1360,27 +1346,6 @@ const HISTORY_HINTS: ReadonlyArray<readonly [string, string]> = [
 function reportCachePath(): string {
   const cacheHome = process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
   return join(cacheHome, "pi-quota", "usage.json");
-}
-
-/**
- * The last report on disk, read synchronously so the overlay paints on the same
- * keystroke as /usage: read-only, age is irrelevant for a first frame, and a
- * missing or malformed cache is simply "no cached report". The key travels back
- * with it because it names the Claude source those numbers came from, and a
- * later partial write has to keep describing the same data.
- */
-function readCachedReport(): { report: QuotaReport; key: string | null } | null {
-  try {
-    const parsed = JSON.parse(readFileSync(reportCachePath(), "utf-8"));
-    const report = parsed?.report;
-    if (!report || !Array.isArray(report.providers)) return null;
-    return {
-      report: report as QuotaReport,
-      key: typeof parsed?.key === "string" ? parsed.key : null,
-    };
-  } catch {
-    return null;
-  }
 }
 
 /** The update time shown once a refresh lands, as the clock time it happened. */
@@ -1717,14 +1682,6 @@ export class UsageOverlay {
       this.invalidate();
       return;
     }
-    if (matchesPrintable(data, "r")) {
-      // History's today row comes from the live report, so a refresh there
-      // reloads the month and the report together; one key, one meaning.
-      if (this.view === "history") this.reloadMonth();
-      this.options.refresh();
-      this.invalidate();
-      return;
-    }
     if (matchesKey(data, "up") || matchesPrintable(data, "k")) this.moveCursor(-1);
     else if (matchesKey(data, "down") || matchesPrintable(data, "j")) this.moveCursor(1);
     else if (matchesKey(data, "enter") || matchesKey(data, "space")) this.toggleSection();
@@ -1834,12 +1791,8 @@ export class UsageOverlay {
     if (this.view === "history") {
       const failure = this.historyFailure();
       if (failure !== null) {
-        // With a month on screen the error is a line above it, so it carries the
-        // retry hint itself; the no-payload state says it on the line below.
-        const hint = layout ? ` ${this.theme.fg("dim", "· press r to retry")}` : "";
-        // A CLI's stderr line is longer than a pane: wrapped, so neither the
-        // cause nor the hint is lost to the right edge.
-        this.pushRow(rows, `  ${this.theme.fg("error", `! ${failure}`)}${hint}`, -1, false);
+        // A CLI's stderr line is longer than a pane: wrapped, so the cause is not lost to the right edge.
+        this.pushRow(rows, `  ${this.theme.fg("error", `! ${failure}`)}`, -1, false);
       }
     } else {
       for (const error of this.options.getErrors()) {
@@ -1857,7 +1810,7 @@ export class UsageOverlay {
             ? "loading history …"
             : `loading ${status.month} …`
           : status.kind === "failed"
-            ? "no history for this month; press r to retry"
+            ? "no history for this month"
             : "loading history …";
       rows.push({ text: `  ${this.theme.fg("dim", label)}`, section: -1, header: false });
     } else {
@@ -2014,14 +1967,10 @@ export class UsageOverlay {
     if (!this.historyCache.has(month)) this.requestMonth(month);
   }
 
-  private reloadMonth(): void {
-    this.requestMonth(this.selectedMonth);
-  }
-
   /**
    * The failure line for the month on screen, or null. A fetch that failed for a
    * month the user has since left must not paint over the page they are on, and
-   * its "press r to retry" would retry the wrong month.
+   * its failure line would describe the wrong month.
    */
   private historyFailure(): string | null {
     const status = this.historyStatus;
@@ -2363,7 +2312,6 @@ export class UsageOverlay {
 }
 
 export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: ExtensionDependencies = {}): void {
-  const loadFamily = dependencies.collectFamily ?? collectFamily;
   const startScan = dependencies.startLocalStats ?? (() => startLocalStatsWorker() as LocalStatsScan);
   const getProviderAuth = dependencies.getProviderAuth ?? (async (ctx, provider) => ctx.modelRegistry?.getProviderAuth?.(provider));
   const readHistory = (month: string | null) => dependencies.loadHistory
@@ -2377,9 +2325,12 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
     publishRecords(buildRecords(reportToPublish as any), { prune });
   });
   let report: QuotaReport | null = null;
-  const inFlight = new Map<string, Promise<boolean>>();
-  let resultGeneration = 0;
-  let prunedGeneration = 0;
+  /** The families the daemon is fetching right now, as this window was told. */
+  const fetching = new Set<string>();
+  /** The connection to the quota daemon, while a surface or the overlay needs it. */
+  let daemon: Awaited<ReturnType<typeof connectDaemon>> | null = null;
+  /** The Pi context the daemon's renewal requests run under. */
+  let activeCtx: UiContext | null = null;
   let localStatsInFlight: Promise<void> | null = null;
   let localStatsScan: LocalStatsScan | null = null;
   let localStatsResult: Awaited<LocalStatsScan["result"]> | null = null;
@@ -2390,8 +2341,6 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
    * not the warning.
    */
   let localStatsWarnings: string[] = [];
-  let timer: ReturnType<typeof setInterval> | null = null;
-  let agentEndTimer: ReturnType<typeof setTimeout> | null = null;
   let panelVisible = false;
   /**
    * The open fullscreen overlay, while there is one. Bare `/usage` opens it and
@@ -2415,14 +2364,6 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
   let colorThresholds: ColorThresholds = DEFAULT_COLOR_THRESHOLDS;
   /** One failure per family: an out-of-order success must not hide another's. */
   const familyErrors = new Map<string, string>();
-  /**
-   * The Claude source the report in memory actually came from. The extension
-   * forces Pi's own OAuth when Pi resolves a token, and that is a different
-   * fact from what PI_QUOTA_CLAUDE_SOURCE says: keying the cache by the setting
-   * alone stored Pi-sourced numbers under the CLI's auto/claude-code key, where
-   * the next reader asked the other question and was served them anyway.
-   */
-  let claudeSourceUsed: string | null = null;
   let disposed = false;
   /** True once the installed gentle-pi is known to paint a rail slot for this card. */
   let railMode = false;
@@ -2458,87 +2399,12 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
 
   /** Whether a family refresh is in flight; the header shows it while one is. */
   function isRefreshing(): boolean {
-    return inFlight.size > 0;
+    return fetching.size > 0;
   }
 
-  /** Resolve Pi's own auth for the two rotating OAuth providers. Tokens stay local to this call. */
-  async function authOverridesFor(ctx: UiContext, family: string): Promise<Record<string, { access: string; expiresAtMs: number | null; accountId?: string }> | undefined> {
-    const provider = family === "claude" ? "anthropic" : family === "codex" ? "openai-codex" : null;
-    if (!provider) return undefined;
-    try {
-      const resolved = await getProviderAuth(ctx, provider);
-      // Pi can resolve api_key credentials through the same method. Quota
-      // endpoints here require the subscription OAuth access token, not an API
-      // key; only Pi's OAuth result is eligible for the in-memory override.
-      if (resolved?.source !== "OAuth") return undefined;
-      const token = resolved.auth?.apiKey;
-      if (typeof token !== "string" || token.length === 0) return undefined;
-      const accountId = (typeof resolved?.accountId === "string" && resolved.accountId) || extractChatGptAccountId(token) || undefined;
-      return {
-        [provider]: {
-          access: token,
-          expiresAtMs: extractExpiresAtMs(token),
-          ...(family === "codex" && accountId ? { accountId } : {}),
-        },
-      };
-    } catch {
-      // Never put arbitrary auth errors in a TUI frame; the engine will report its read-only credential state.
-      return undefined;
-    }
-  }
-
-  function mergeFamilyReport(fragment: QuotaReport): void {
-    const prior = report;
-    const merged = mergeReportIntoCache(prior, fragment as any) as QuotaReport;
-    merged.localStats = localStatsResult?.byFamily ?? prior?.localStats ?? fragment.localStats ?? {};
-    merged.localStatsMeta = localStatsResult?.scan ?? prior?.localStatsMeta ?? fragment.localStatsMeta ?? null;
-    merged.warnings = mergeWarnings(merged.warnings ?? [], localStatsWarnings);
-    const families = enabledFamilies({ env: process.env, requested: FAMILIES });
-    const ordering = [...families, ...Object.keys(merged.byFamily).filter((family) => !families.includes(family))];
-    merged.providers = ordering.flatMap((family) => merged.providers.filter((provider) => provider.family === family));
-    merged.byFamily = Object.fromEntries(
-      ordering
-        .map((family) => [family, merged.providers.filter((provider) => provider.family === family)] as const)
-        .filter(([, providers]) => providers.length > 0),
-    );
-    report = merged;
-  }
-
-  /**
-   * The report in memory, or the one on disk. Reading the cache also adopts the
-   * Claude source its key names, so a codex-only write keeps describing the
-   * Claude numbers the file already holds.
-   */
+  /** The report this window last received from the daemon. */
   function ensureReport(): QuotaReport | null {
-    if (report) return report;
-    const cached = readCachedReport();
-    if (!cached) return null;
-    const stored = cached.key?.startsWith(CLAUDE_SOURCE_CACHE_PREFIX)
-      ? cached.key.slice(CLAUDE_SOURCE_CACHE_PREFIX.length)
-      : null;
-    if (stored) claudeSourceUsed = normalizeClaudeSourceMode(stored);
-    report = cached.report;
     return report;
-  }
-
-  /** The key this report belongs under: the source it used, not the setting. */
-  function cacheKey(): string {
-    return cacheKeyFor(claudeSourceUsed ?? process.env.PI_QUOTA_CLAUDE_SOURCE ?? "");
-  }
-
-  function persistReport(freshFamilies: string[] = []): void {
-    if (!report) return;
-    // Every family keeps the clock it was fetched on: this report is written one
-    // family at a time, and stamping the whole file with "now" made Claude's
-    // five-minute-old numbers look as fresh as the Codex ones saved beside them.
-    // Only the family that just resolved is "now"; a family without a clock in
-    // refresh-state keeps the cache's, or its own results' age.
-    writeCache(report as any, { key: cacheKey(), fetchedAtMs: readRefreshState().fetchedAtMs, freshFamilies });
-  }
-
-  function updateFamilyClock(family: string): void {
-    const state = readRefreshState();
-    writeRefreshState({ fetchedAtMs: { ...state.fetchedAtMs, [family]: Date.now() } });
   }
 
   function startLocalStats(ctx: UiContext): void {
@@ -2560,7 +2426,6 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
             localStatsMeta: result.scan,
             warnings: mergeWarnings(report.warnings, localStatsWarnings),
           };
-          persistReport();
           if (surfaceActive()) paintUi(ctx);
           try {
             publishOmarchy(report, false);
@@ -2603,50 +2468,16 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
     await scan.stop();
   }
 
-  async function refreshFamily(ctx: UiContext, family: string, force: boolean): Promise<boolean> {
-    const running = inFlight.get(family);
-    if (running) return running;
-    let task: Promise<boolean>;
-    task = (async () => {
-      try {
-        // Explicit delay seam used by the live progressive-refresh proof; absent in normal runs.
-        if (process.env.PI_QUOTA_DEBUG_DELAY_FAMILY === family) {
-          const delay = Math.max(0, Math.min(30_000, Number(process.env.PI_QUOTA_DEBUG_DELAY_MS) || 2_000));
-          await new Promise((resolve) => setTimeout(resolve, delay));
-        }
-        const authOverrides = await authOverridesFor(ctx, family);
-        const env = family === "claude" && authOverrides
-          ? { ...process.env, PI_QUOTA_CLAUDE_SOURCE: "pi" }
-          : process.env;
-        const fragment = await loadFamily(family, { force, authOverrides, env, localStats: false } as any);
-        if (disposed) return false;
-        if (family === "claude") claudeSourceUsed = normalizeClaudeSourceMode(env.PI_QUOTA_CLAUDE_SOURCE);
-        const stickyFragment = mergeLastGood(fragment as any, {}).report as QuotaReport;
-        mergeFamilyReport(stickyFragment);
-        updateFamilyClock(family);
-        persistReport([family]);
-        resultGeneration += 1;
-        familyErrors.delete(family);
-        try {
-          const familyReport = { ...stickyFragment, localStats: report?.localStats ?? stickyFragment.localStats ?? {} };
-          publishOmarchy(familyReport, false);
-        } catch {
-          // A bar-record failure must not turn a quota refresh into an error.
-        }
-        if (surfaceActive()) paintUi(ctx);
-        return true;
-      } catch (error) {
-        const message = (error as { message?: string })?.message ?? String(error);
-        familyErrors.set(family, capCause(redactCause(message).split("\n")[0]));
-        return false;
-      } finally {
-        if (inFlight.get(family) === task) inFlight.delete(family);
-        if (surfaceActive()) paintUi(ctx);
-        overlayView?.redraw();
-      }
-    })();
-    inFlight.set(family, task);
-    return task;
+  /**
+   * Renew this Pi login's OAuth token, when the daemon asks. Pi refreshes an expired
+   * token under its own lock and saves it to auth.json; the daemon then reads the
+   * renewed token itself. Only a window can make this call.
+   */
+  async function renewToken(ctx: UiContext, provider: string): Promise<void> {
+    const resolved = await getProviderAuth(ctx, provider);
+    if (resolved?.source !== "OAuth" || typeof resolved.auth?.apiKey !== "string" || resolved.auth.apiKey.length === 0) {
+      throw new Error(`Pi returned no OAuth token for ${provider}`);
+    }
   }
 
   /**
@@ -2828,62 +2659,79 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
   }
 
   /**
-   * Poll only once a surface has asked for live numbers. A bare /usage refresh is
-   * a one-shot read; it must not leave a timer behind.
+   * Connect to the quota daemon, starting it if nothing is listening. Every window
+   * shares the one daemon, which decides when each family is due.
    */
-  function ensurePolling(ui: UiContext): void {
-    if (disposed || timer || !surfaceActive()) return;
-    timer = setInterval(() => {
-      if (!ui.hasUI || disposed) return;
-      void refresh(ui, false);
-    }, REFRESH_MS);
-    // SAFETY: Node.js Timer provides unref to prevent hanging process exit.
-    (timer as unknown as { unref?: () => void }).unref?.();
+  async function connectToDaemon(ctx: UiContext): Promise<NonNullable<typeof daemon>> {
+    activeCtx = ctx;
+    if (daemon) return daemon;
+    const connect = dependencies.connectDaemon ?? connectDaemon;
+    const client = await connect({
+      onReport: (message) => applyDaemonReport((message as { report: QuotaReport }).report),
+      onRenew: (provider) => {
+        if (!activeCtx) throw new Error("no Pi session context to renew with");
+        return renewToken(activeCtx, provider);
+      },
+      onEvent: (message) => applyDaemonEvent(message as { type: string; family: string; active?: boolean; message?: string }),
+      onClose: () => {
+        if (daemon === client) daemon = null;
+      },
+      onError: (error) => activeCtx?.ui.notify(`quota daemon: ${error.message}`, "error"),
+    });
+    daemon = client;
+    client.hello(enabledFamilies({ env: process.env, requested: FAMILIES }));
+    return client;
   }
 
-  function stopPolling(): void {
-    if (!timer) return;
-    clearInterval(timer);
-    timer = null;
+  function disconnectDaemon(): void {
+    daemon?.close();
+    daemon = null;
   }
 
-  async function refresh(ctx: UiContext, force: boolean): Promise<void> {
+  /**
+   * The daemon's fetch progress and outcomes, shown as a window's own fetch used to
+   * show them: the refreshing indicator, and one error line per failing family.
+   */
+  function applyDaemonEvent(event: { type: string; family?: string; active?: boolean; message?: string }): void {
     if (disposed) return;
-    report = ensureReport();
-    const families = enabledFamilies({ env: process.env, requested: FAMILIES });
-    const now = Date.now();
-    const fetchedAtMs = { ...readRefreshState().fetchedAtMs };
-    // Upgrade path: an older CLI cache has no per-family clock file, but each
-    // provider already carries its own updatedAt. Do not refetch fresh cached data
-    // merely because this extension version has not written clocks yet.
-    for (const family of families) {
-      if (typeof fetchedAtMs[family] === "number") continue;
-      const providerTimes = (report?.providers ?? [])
-        .filter((provider) => provider.family === family)
-        .map((provider) => Date.parse(provider.updatedAt))
-        .filter((time) => Number.isFinite(time));
-      const generatedAt = report?.generatedAt ? Date.parse(report.generatedAt) : NaN;
-      const fallback = providerTimes.length > 0 ? Math.max(...providerTimes) : generatedAt;
-      if (Number.isFinite(fallback)) fetchedAtMs[family] = fallback;
+    if (event.type === "fetching") {
+      if (event.active) fetching.add(event.family as string);
+      else fetching.delete(event.family as string);
+    } else if (event.type === "family-ok") {
+      familyErrors.delete(event.family as string);
+    } else {
+      familyErrors.set(event.family as string, capCause(redactCause(event.message ?? "").split("\n")[0]));
     }
-    const staleByClock = new Set(staleFamilies({
-      fetchedAtMs,
-      ttls: resolveFamilyTtls({ families }),
-      families,
-      now,
-    }));
-    const cachedFamilies = new Set(report?.providers.map((provider) => provider.family) ?? []);
-    const selected = force ? families : families.filter((family) => !cachedFamilies.has(family) || staleByClock.has(family));
-    if (selected.length === 0) return;
+    if (activeCtx && surfaceActive()) paintUi(activeCtx);
+    overlayView?.redraw();
+  }
+
+  /** Replace this window's copy with the report the daemon broadcast. */
+  function applyDaemonReport(received: QuotaReport): void {
+    if (disposed) return;
+    report = {
+      ...received,
+      localStats: localStatsResult?.byFamily ?? report?.localStats ?? {},
+      localStatsMeta: localStatsResult?.scan ?? report?.localStatsMeta ?? null,
+      warnings: mergeWarnings(received.warnings ?? [], localStatsWarnings),
+    };
+    if (activeCtx && surfaceActive()) paintUi(activeCtx);
+    try {
+      publishOmarchy(report, false);
+    } catch {
+      // The quota view is independent of the optional Omarchy record writer.
+    }
+    overlayView?.redraw();
+  }
+
+  /** Connect to the daemon, so this window gets the reports it broadcasts on its own schedule. */
+  async function ensureDaemon(ctx: UiContext): Promise<void> {
+    if (disposed) return;
     startLocalStats(ctx);
-    const outcomes = await Promise.all(selected.map((family) => refreshFamily(ctx, family, force)));
-    if (outcomes.every(Boolean) && inFlight.size === 0 && report && resultGeneration !== prunedGeneration) {
-      try {
-        publishOmarchy(report, true);
-        prunedGeneration = resultGeneration;
-      } catch {
-        // Keep fresh quota data even if the optional final stale-record prune fails.
-      }
+    try {
+      await connectToDaemon(ctx);
+    } catch (error) {
+      ctx.ui.notify(`quota daemon: ${(error as Error).message}`, "error");
     }
   }
 
@@ -2900,56 +2748,21 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
     // Default: no persistent surface. Nothing is pinned above the editor, the
     // footer stays untouched and no timer polls until a surface is on, either
     // saved in usage.json or turned on with /usage.
-    stopPolling();
+    disconnectDaemon();
     try {
       loadSettings();
     } catch (error) {
       ui.ui.notify(`Quota settings not loaded: ${(error as Error).message}`, "error");
     }
-    if (surfaceActive()) {
-      report = ensureReport();
-      void refresh(ui, false);
-      ensurePolling(ui);
-    }
+    if (surfaceActive()) void ensureDaemon(ui);
     paintUi(ui);
-  });
-
-  pi.on("agent_start", () => {
-    if (agentEndTimer) {
-      clearTimeout(agentEndTimer);
-      agentEndTimer = null;
-    }
-  });
-
-  pi.on("agent_end", async (_event, ctx) => {
-    // SAFETY: Pi's agent_end context implements UiContext when hasUI is true.
-    const ui = ctx as unknown as UiContext;
-    if (!ui.hasUI || disposed) return;
-    // A quota refresh after every turn is only useful when its result is visible.
-    if (!surfaceActive()) return;
-    if (agentEndTimer) clearTimeout(agentEndTimer);
-    const debounceMs = Number(process.env.PI_QUOTA_EVENT_DEBOUNCE_MS) || AGENT_END_DEBOUNCE_MS;
-    agentEndTimer = setTimeout(() => {
-      agentEndTimer = null;
-      if (!ui.hasUI || disposed) return;
-      void refresh(ui, false);
-    }, debounceMs);
-    // SAFETY: Node.js Timer provides unref to prevent hanging process exit.
-    (agentEndTimer as unknown as { unref?: () => void }).unref?.();
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
     // SAFETY: Pi's session_shutdown context implements UiContext when hasUI is true.
     const ui = ctx as unknown as UiContext;
     disposed = true;
-    if (timer) {
-      clearInterval(timer);
-      timer = null;
-    }
-    if (agentEndTimer) {
-      clearTimeout(agentEndTimer);
-      agentEndTimer = null;
-    }
+    disconnectDaemon();
     if (ui.hasUI) {
       ui.ui.setStatus(STATUS_KEY, undefined);
       ui.ui.setWidget(WIDGET_KEY, undefined);
@@ -2998,8 +2811,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
       boxVisible = false;
       explicitBox = false;
       report = ensureReport();
-      void refresh(ctx, false);
-      ensurePolling(ctx);
+      void ensureDaemon(ctx);
       paintUi(ctx);
       ctx.ui.notify("This host has no fullscreen overlay; the quota panel is pinned above the editor", "info");
       return;
@@ -3013,9 +2825,6 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
           getReport: () => liveReport(),
           getErrors: () => errorLines(),
           isRefreshing: () => isRefreshing(),
-          refresh: () => {
-            void refresh(ctx, true);
-          },
           loadHistory: (month, request) => {
             void loadHistory(month, request);
           },
@@ -3028,6 +2837,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
           invalidate: () => view.invalidate(),
           dispose: () => {
             if (overlayView === view) overlayView = null;
+            if (!surfaceActive()) disconnectDaemon();
             view.dispose();
           },
           handleInput: (data: string) => {
@@ -3065,16 +2875,6 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
     }
 
     switch (action) {
-      case "refresh":
-        await refresh(ctx, true);
-        const failures = errorLines();
-        ctx.ui.notify(
-          report
-            ? `Quota refreshed (${report.providers.filter((provider) => provider.ok).length}/${report.providers.length} providers)`
-            : `Quota refresh failed: ${failures.length > 1 ? `${failures[0]} (+${failures.length - 1} more)` : failures[0] ?? "unknown error"}`,
-          report ? "info" : "error",
-        );
-        return;
       case "line":
       case "widget":
         lineVisible = true;
@@ -3083,9 +2883,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
         panelVisible = false;
         statusVisible = false;
         report = ensureReport();
-        if (!report) await refresh(ctx, false);
-        else void refresh(ctx, false);
-        ensurePolling(ctx);
+        await ensureDaemon(ctx);
         paintUi(ctx);
         saveSettings();
         ctx.ui.notify("Quota line pinned above the editor", "info");
@@ -3097,9 +2895,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
         explicitBox = false;
         statusVisible = false;
         report = ensureReport();
-        if (!report) await refresh(ctx, false);
-        else void refresh(ctx, false);
-        ensurePolling(ctx);
+        await ensureDaemon(ctx);
         paintUi(ctx);
         saveSettings();
         ctx.ui.notify("Quota panel shown above the editor", "info");
@@ -3111,9 +2907,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
         panelVisible = false;
         statusVisible = false;
         report = ensureReport();
-        if (!report) await refresh(ctx, false);
-        else void refresh(ctx, false);
-        ensurePolling(ctx);
+        await ensureDaemon(ctx);
         paintUi(ctx);
         saveSettings();
         ctx.ui.notify("Quota box pinned above the editor", "info");
@@ -3125,7 +2919,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
         boxVisible = false;
         explicitBox = false;
         statusVisible = false;
-        if (!surfaceActive()) stopPolling();
+        if (!surfaceActive()) disconnectDaemon();
         paintUi(ctx);
         saveSettings();
         ctx.ui.notify("Quota hidden", "info");
@@ -3136,14 +2930,13 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
         boxVisible = false;
         panelVisible = false;
         explicitBox = false;
-        ensurePolling(ctx);
         paintUi(ctx);
         saveSettings();
         ctx.ui.notify("Also showing quota in the footer (may be truncated when the bar is full)", "info");
         return;
       case "nostatus":
         statusVisible = false;
-        if (!surfaceActive()) stopPolling();
+        if (!surfaceActive()) disconnectDaemon();
         saveSettings();
         paintUi(ctx);
         return;
@@ -3157,14 +2950,14 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
     // Bare /usage (or an unknown argument): open the overlay with whatever the
     // extension already has, and refresh in the background behind it.
     const opening = showOverlay(ctx);
-    void refresh(ctx, false);
+    void ensureDaemon(ctx);
     await opening;
   };
 
   pi.registerCommand("usage", {
     description: "Open the read-only quota overlay (used %, one foldable section per provider)",
     getArgumentCompletions: (prefix: string) => {
-      const options = ["refresh", "line", "box", "panel", "hide", "status", "nostatus", "json", "color-thresholds"];
+      const options = ["line", "box", "panel", "hide", "status", "nostatus", "json", "color-thresholds"];
       const matches = options.filter((option) => option.startsWith(prefix));
       return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
     },

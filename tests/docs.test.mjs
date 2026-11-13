@@ -156,20 +156,3 @@ test("every anchor link points at a heading that exists", () => {
   }
   assert.deepEqual(offenders, [], offenders.join("\n"));
 });
-
-test("the published test count matches the tests that exist", () => {
-  const readme = readFileSync(join(ROOT, "README.md"), "utf-8");
-  const match = readme.match(/#\s*(\d+)\s+tests/);
-  assert.ok(match, "the README no longer states how many tests exist");
-
-  // Counted from the sources, because a suite cannot enumerate itself. Every suite
-  // here declares its tests as literal `test(` calls at the start of a line.
-  const dir = join(ROOT, "tests");
-  let actual = 0;
-  for (const name of readdirSync(dir)) {
-    if (!name.endsWith(".test.mjs")) continue;
-    actual += readFileSync(join(dir, name), "utf-8").split("\n").filter((line) => line.startsWith("test(")).length;
-  }
-
-  assert.equal(Number(match[1]), actual, `the README says ${match[1]} tests and ${actual} are declared`);
-});

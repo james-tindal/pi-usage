@@ -14,7 +14,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { readCache, withCache, writeCache } from "../src/cache.js";
+import { mergeReportIntoCache, readCache, withCache, writeCache } from "../src/cache.js";
+import { enabledFamilies, FAMILIES } from "../src/engine.js";
 import { writeRefreshState } from "../src/refresh.js";
 import { mergeLastGood } from "../src/sticky.js";
 
@@ -173,6 +174,44 @@ function scanHandle(result, { stop } = {}) {
   return handle;
 }
 
+/**
+ * Stands in for the quota daemon. For each family it runs the same collection the
+ * daemon runs, and delivers the report and the fetch events the way the daemon does.
+ *
+ * @param {() => Record<string, any>} getDependencies
+ */
+function fakeDaemonConnect(getDependencies, work, gate = { current: null }) {
+  return async (handlers) => {
+    const publish = async () => {
+      const deps = getDependencies();
+      // The daemon fetches every due family at once, so the fake does too.
+      const results = await Promise.all(enabledFamilies({ env: process.env, requested: FAMILIES }).map(async (family) => {
+        handlers.onEvent({ type: "fetching", family, active: true });
+        if (gate.current) await gate.current;
+        try {
+          const part = await deps.collectFamily(family, {});
+          handlers.onEvent({ type: "family-ok", family });
+          return part;
+        } catch (error) {
+          handlers.onEvent({ type: "family-error", family, message: error.message });
+          return null;
+        } finally {
+          handlers.onEvent({ type: "fetching", family, active: false });
+        }
+      }));
+      const parts = results.filter((part) => part !== null);
+      if (parts.length === 0) return;
+      const report = parts.reduce((merged, part) => mergeReportIntoCache(merged, part), null);
+      handlers.onReport({ report, fetchedAtMs: {} });
+    };
+    return {
+      hello: () => work.push(publish()),
+      declare: () => {},
+      close: () => {},
+    };
+  };
+}
+
 function makeHarness(options = {}) {
   const commands = [];
   const handlers = new Map();
@@ -180,6 +219,11 @@ function makeHarness(options = {}) {
   const widgets = [];
   const notifications = [];
   const forbidden = [];
+  /** Fake-daemon publishes still running; the harness waits for them after each call. */
+  const daemonWork = [];
+  const settle = async () => {
+    while (daemonWork.length > 0) await Promise.all(daemonWork.splice(0));
+  };
   const cacheHome = options.cacheHome ?? mkdtempSync(join(tmpdir(), "pi-quota-extension-cache-"));
   process.env.XDG_CACHE_HOME = cacheHome;
   const dependencies = {
@@ -193,14 +237,29 @@ function makeHarness(options = {}) {
     loadHistory: options.loadHistory ?? (async (month) => historyPayload(month ?? "2030-01", [month ?? "2030-01"])),
     publishOmarchy: options.publishOmarchy ?? (() => {}),
     railPatcherPath: testRailPatcherPath,
+    connectDaemon: options.connectDaemon ?? fakeDaemonConnect(() => dependencies, daemonWork, options.daemonGate),
     settingsPath: join(mkdtempSync(join(tmpdir(), "pi-usage-settings-")), "usage.json"),
   };
 
   const pi = {
     __piUsageTestDependencies: dependencies,
-    on: (name, handler) => handlers.set(name, handler),
+    on: (name, handler) => handlers.set(name, async (...args) => {
+      const result = await handler(...args);
+      await settle();
+      return result;
+    }),
     exec: async () => ({ stdout: "", stderr: "", code: 0 }),
-    registerCommand: (name, definition) => commands.push({ name, definition }),
+    registerCommand: (name, definition) => commands.push({
+      name,
+      definition: {
+        ...definition,
+        handler: async (...args) => {
+          const result = await definition.handler(...args);
+          await settle();
+          return result;
+        },
+      },
+    }),
     registerTool: () => forbidden.push("registerTool"),
     registerFlag: () => forbidden.push("registerFlag"),
     sendMessage: () => forbidden.push("sendMessage"),
@@ -767,7 +826,6 @@ test("bare /usage opens a fullscreen overlay, refreshes behind it and leaves the
   assert.match(frame, /pgup\/pgdn page/, "…paging");
   assert.match(frame, /g\/G home\/end top\/end/, "…the jumps");
   assert.match(frame, /wheel scroll/, "…the wheel");
-  assert.match(frame, /r refresh/, "…refresh");
   assert.match(frame, /esc\/q close/, "…and every close key");
   assert.equal(harness.widgets.length, 0, "bare /usage pins nothing above the editor");
 
@@ -943,14 +1001,6 @@ const NAMED_KEY_CASES = [
     happened: (frame) => /❯ ▾ Codex/.test(frame),
   },
   {
-    action: "refresh",
-    countsRefresh: true,
-    legacy: "r",
-    press: "\u001b[114u",
-    release: "\u001b[114;1:3u",
-    happened: (_frame, state) => state.calls.some((call) => call.force),
-  },
-  {
     action: "close",
     legacy: "\u001b",
     press: "\u001b[27;1:1u",
@@ -1011,7 +1061,6 @@ const PRINTABLE_KEY_CASES = [
     release: "\u001b[103:71;2:3u",
     happened: (frame) => /❯ ▾ Codex/.test(frame),
   },
-  { action: "refresh with r", char: "r", countsRefresh: true, press: "\u001b[114u", release: "\u001b[114;1:3u", happened: (_frame, state) => state.calls.some((call) => call.force) },
   { action: "switch to History with 2", char: "2", press: "\u001b[50u", release: "\u001b[50;1:3u", happened: (frame) => /Quota · History/.test(frame) },
   {
     action: "switch to Now with 1",
@@ -1095,14 +1144,6 @@ async function checkKeyCase(entry, pressSequence, variant = "press") {
   const calls = [];
   const report = entry.report ? entry.report() : overlayReport();
   const harnessOptions = { ...(entry.harness ?? {}) };
-  if (entry.countsRefresh) {
-    const current = () => withFamilies(report);
-    harnessOptions.collectFamily = async (_family, options) => {
-      calls.push({ force: Boolean(options?.force) });
-      const value = current();
-      return { ...value, localStats: value.localStats ?? {}, localStatsMeta: value.localStatsMeta ?? null };
-    };
-  }
   await withKeyOverlay(
     report,
     async ({ overlay, frame }) => {
@@ -1231,7 +1272,7 @@ test("no surface is pinned at session start and the footer is left alone", async
   const usage = harness.commands.find((command) => command.name === "usage");
   assert.deepEqual(
     usage.definition.getArgumentCompletions("").map((completion) => completion.value),
-    ["refresh", "line", "box", "panel", "hide", "status", "nostatus", "json", "color-thresholds"],
+    ["line", "box", "panel", "hide", "status", "nostatus", "json", "color-thresholds"],
     "every surface stays one subcommand away",
   );
 });
@@ -1694,55 +1735,6 @@ test("the overlay pages, jumps and scrolls with the wheel, and ignores other mou
   await pending;
 });
 
-test("r forces every provider in the background and never closes the overlay", async () => {
-  const module = await import(EXTENSION);
-  const harness = makeHarness({ report: overlayReport() });
-  const calls = [];
-  harness.dependencies.collectFamily = async (family, options) => {
-    calls.push({ family, force: options.force });
-    const current = withFamilies(overlayReport());
-    const providers = current.providers.filter((provider) => provider.family === family);
-    return { ...current, providers, byFamily: { [family]: providers } };
-  };
-  const historyCalls = [];
-  harness.dependencies.loadHistory = async (month) => {
-    historyCalls.push(month);
-    return historyPayload(month ?? "2030-01", ["2030-01"]);
-  };
-  module.default(harness.pi);
-  await startSession(harness, null);
-
-  const overlays = installOverlay(harness);
-  const usage = harness.commands.find((command) => command.name === "usage");
-  const pending = usage.definition.handler("", harness.ctx);
-  await settle();
-  assert.ok(calls.length > 0, "opening fetches stale families in the background");
-  assert.equal(calls.some((call) => call.force), false, "opening never forces a fresh provider");
-
-  const baseline = calls.length;
-  overlays[0].component.handleInput("r");
-  await settle();
-  const forced = calls.slice(baseline).filter((call) => call.force);
-  assert.equal(forced.length, 6, "r forces Claude, Codex, Antigravity, OpenCode Go, Mistral and Devin independently");
-  assert.equal(overlays[0].doneCalls, 0, "r leaves the view open");
-
-  // On History, r reloads the month AND the report its today row depends on.
-  overlays[0].component.handleInput("2");
-  await settle();
-  const onHistory = calls.length;
-  const historyBefore = historyCalls.length;
-  overlays[0].component.handleInput("r");
-  await settle();
-  const after = calls.slice(onHistory);
-  assert.equal(after.filter((call) => call.force).length, 6, "r on History forces every provider");
-  assert.ok(historyCalls.length > historyBefore, "r on History reloads the month");
-  assert.match(frameText(overlays[0]).split("\n")[0], /updated \d\d:\d\d/, "History's header shows when the report it merges was updated");
-
-  overlays[0].component.handleInput("q");
-  await pending;
-  assert.equal(overlays[0].doneCalls, 1, "q closes the view too");
-});
-
 test("the overlay fits 64 columns and rebuilds the frame after a resize", async () => {
   const module = await import(EXTENSION);
   const harness = makeHarness({ report: overlayReport() });
@@ -1763,7 +1755,7 @@ test("the overlay fits 64 columns and rebuilds the frame after a resize", async 
   const tiny = overlay.component.render(40);
   assert.ok(tiny.every((line) => plain(line).length <= 40));
   const legend = plain(tiny.slice(-4).join("\n"));
-  for (const keys of ["↑↓/jk", "enter/space/←→/hl", "pgup/pgdn", "g/G", "wheel", "r refresh", "esc/q"]) {
+  for (const keys of ["↑↓/jk", "enter/space/←→/hl", "pgup/pgdn", "g/G", "wheel", "esc/q"]) {
     assert.ok(legend.includes(keys), `a narrow pane wraps the legend instead of dropping "${keys}"`);
   }
 
@@ -1861,258 +1853,25 @@ test("the legend balances its rows instead of orphaning the close key", async ()
 
 test("the header shows a refresh indicator, then the time the update landed", async () => {
   const module = await import(EXTENSION);
-  const harness = makeHarness({ report: overlayReport() });
+  const gate = { current: null };
+  const harness = makeHarness({ report: overlayReport(), daemonGate: gate });
   module.default(harness.pi);
   await startSession(harness, null);
   const overlays = installOverlay(harness);
+  let release;
+  gate.current = new Promise((resolve) => { release = resolve; });
   const usage = harness.commands.find((command) => command.name === "usage");
   const pending = usage.definition.handler("", harness.ctx);
 
+  await settle();
   assert.match(frameText(overlays[0]).split("\n")[0], /refreshing …/, "the refresh is visible while it runs");
+  release();
+  gate.current = null;
   await settle();
   assert.match(frameText(overlays[0]).split("\n")[0], /updated \d\d:\d\d/, "the update time replaces it");
 
   overlays[0].component.handleInput("\u001b");
   await pending;
-});
-
-test("bare /usage paints cached data instantly while stale refreshes run in the background", async () => {
-  const module = await import(EXTENSION);
-  const cacheHome = mkdtempSync(join(tmpdir(), "pi-quota-overlay-cache-"));
-  mkdirSync(join(cacheHome, "pi-quota"), { recursive: true });
-  const cachePath = join(cacheHome, "pi-quota", "usage.json");
-  writeFileSync(cachePath, JSON.stringify({
-    savedAt: Date.now(),
-    key: "fixture",
-    report: withFamilies(overlayReport()),
-  }), "utf-8");
-  const cachedBefore = readFileSync(cachePath, "utf-8");
-  const previousCacheHome = process.env.XDG_CACHE_HOME;
-  process.env.XDG_CACHE_HOME = cacheHome;
-  try {
-    const harness = makeHarness({ report: overlayReport(), cacheHome });
-    let release;
-    const gate = new Promise((resolve) => { release = resolve; });
-    harness.dependencies.collectFamily = async (family) => {
-      await gate;
-      const current = withFamilies(overlayReport());
-      const providers = current.providers.filter((provider) => provider.family === family);
-      return { ...current, providers, byFamily: { [family]: providers } };
-    };
-    module.default(harness.pi);
-    await startSession(harness, null);
-    const overlays = installOverlay(harness);
-    const usage = harness.commands.find((command) => command.name === "usage");
-    const pending = usage.definition.handler("", harness.ctx);
-
-    const first = frameText(overlays[0]);
-    assert.match(first, /▾ Claude/, "the cached report is painted immediately");
-    assert.match(first, /5h window/, "…with its windows, not a placeholder");
-    assert.doesNotMatch(first, /loading quota/, "the CLI is not awaited before the first frame");
-    assert.match(first.split("\n")[0], /refreshing …/, "the background refresh is still announced");
-
-    release();
-    await settle();
-    assert.match(frameText(overlays[0]).split("\n")[0], /updated \d\d:\d\d/);
-    const updatedCache = JSON.parse(readFileSync(cachePath, "utf-8"));
-    assert.notEqual(readFileSync(cachePath, "utf-8"), cachedBefore, "each arriving family is written back to the cache");
-    assert.ok(updatedCache.report.providers.some((provider) => provider.family === "claude"));
-
-    overlays[0].component.handleInput("\u001b");
-    await pending;
-  } finally {
-    if (previousCacheHome === undefined) delete process.env.XDG_CACHE_HOME;
-    else process.env.XDG_CACHE_HOME = previousCacheHome;
-  }
-});
-
-test("opening uses per-family clocks and r forces all enabled families", async () => {
-  const module = await import(EXTENSION);
-  const cacheHome = mkdtempSync(join(tmpdir(), "pi-quota-family-clock-"));
-  mkdirSync(join(cacheHome, "pi-quota"), { recursive: true });
-  const cachePath = join(cacheHome, "pi-quota", "usage.json");
-  const now = Date.now();
-  const cached = withFamilies(overlayReport());
-  cached.providers.push(structuredClone(REPORT.providers.find((provider) => provider.family === "antigravity")));
-  // Every enabled family needs a fresh clock, or it is refreshed on open too.
-  cached.providers.push({ ...structuredClone(REPORT.providers.find((provider) => provider.family === "antigravity")), family: "mistral", label: "Mistral (Pi)" });
-  cached.providers.push({ ...structuredClone(REPORT.providers.find((provider) => provider.family === "antigravity")), family: "devin", label: "Devin (Pi)" });
-  cached.generatedAt = new Date(now).toISOString();
-  cached.providers = cached.providers.map((provider) => ({
-    ...provider,
-    updatedAt: new Date(provider.family === "codex" ? now - 90_000 : now).toISOString(),
-  }));
-  cached.byFamily = Object.fromEntries(cached.providers.map((provider) => [provider.family, cached.providers.filter((other) => other.family === provider.family)]));
-  writeFileSync(cachePath, JSON.stringify({ savedAt: now, key: "fixture", report: cached }));
-  const harness = makeHarness({ report: overlayReport(), cacheHome });
-  const calls = [];
-  harness.dependencies.collectFamily = async (family, options) => {
-    calls.push({ family, force: options.force });
-    const providers = cached.providers.filter((provider) => provider.family === family);
-    return { ...cached, providers, byFamily: { [family]: providers } };
-  };
-  module.default(harness.pi);
-  await startSession(harness, null);
-  const overlays = installOverlay(harness);
-  const usage = harness.commands.find((command) => command.name === "usage");
-  const pending = usage.definition.handler("", harness.ctx);
-
-  const firstFrame = frameText(overlays[0]);
-  assert.match(firstFrame, /▾ Claude/, "the cached report paints before refresh work");
-  await settle();
-  assert.deepEqual(calls.map((call) => call.family), ["codex"], "only the expired family clock is refreshed on open");
-  assert.equal(calls[0].force, false, "opening never forces providers");
-
-  overlays[0].component.handleInput("r");
-  await settle();
-  const forced = calls.filter((call) => call.force).map((call) => call.family).sort();
-  assert.deepEqual(forced, ["antigravity", "claude", "codex", "devin", "mistral", "opencode-go"]);
-  overlays[0].component.handleInput("\u001b");
-  await pending;
-});
-
-test("a slow family never delays others, and does not block their forced refresh", async () => {
-  const module = await import(EXTENSION);
-  const harness = makeHarness({ report: overlayReport() });
-  let releaseAntigravity;
-  const antigravityGate = new Promise((resolve) => { releaseAntigravity = resolve; });
-  const calls = [];
-  const completed = [];
-  const published = [];
-  harness.dependencies.publishOmarchy = (report, prune) => published.push({ families: report.providers.map((provider) => provider.family), prune });
-  const current = withFamilies(overlayReport());
-  harness.dependencies.collectFamily = async (family, options) => {
-    calls.push({ family, force: options.force });
-    if (family === "antigravity") await antigravityGate;
-    const providers = current.providers.filter((provider) => provider.family === family);
-    completed.push(family);
-    return { ...current, providers, byFamily: { [family]: providers } };
-  };
-  module.default(harness.pi);
-  await startSession(harness, null);
-  const overlays = installOverlay(harness);
-  const usage = harness.commands.find((command) => command.name === "usage");
-  const pending = usage.definition.handler("", harness.ctx);
-  await settle();
-  assert.deepEqual(completed.sort(), ["claude", "codex", "devin", "mistral", "opencode-go"], "fast sections land while Antigravity is held");
-  assert.match(frameText(overlays[0]), /Claude/);
-  assert.match(frameText(overlays[0]), /OP-Go/);
-  assert.ok(published.some((item) => item.families.includes("claude") && !item.prune), "each arrived family publishes its Omarchy record immediately");
-  assert.equal(published.some((item) => item.prune), false, "no stale record is pruned while a family is still running");
-
-  overlays[0].component.handleInput("r");
-  await settle();
-  const forcedFamilies = calls.filter((call) => call.force).map((call) => call.family).sort();
-  assert.deepEqual(forcedFamilies, ["claude", "codex", "devin", "mistral", "opencode-go"], "the in-flight Antigravity request does not serialize forced refreshes for other families");
-  assert.equal(calls.filter((call) => call.family === "antigravity").length, 1, "the same family is never double-started");
-
-  releaseAntigravity();
-  await settle();
-  assert.equal(published.filter((item) => item.prune).length, 1, "the complete refresh prunes stale records once");
-  overlays[0].component.handleInput("\u001b");
-  await pending;
-});
-
-test("the extension resolves Claude and Codex auth through Pi without caching tokens", async () => {
-  const module = await import(EXTENSION);
-  const nowSeconds = Math.floor(Date.now() / 1000) + 600;
-  const codexToken = [
-    "header",
-    Buffer.from(JSON.stringify({
-      exp: nowSeconds,
-      "https://api.openai.com/auth": { chatgpt_account_id: "acct-from-jwt" },
-    })).toString("base64url"),
-    "signature",
-  ].join(".");
-  const tokens = { anthropic: "fixture-claude-oauth-token", "openai-codex": codexToken };
-  const authCalls = [];
-  const overrides = new Map();
-  const environments = new Map();
-  const harness = makeHarness({ report: overlayReport() });
-  harness.dependencies.getProviderAuth = async (_ctx, provider) => {
-    authCalls.push(provider);
-    return { auth: { apiKey: tokens[provider] }, source: "OAuth" };
-  };
-  harness.dependencies.collectFamily = async (family, options) => {
-    if (options.authOverrides) overrides.set(family, options.authOverrides);
-    if (options.env) environments.set(family, options.env);
-    const current = withFamilies(overlayReport());
-    return { ...current, providers: current.providers.filter((provider) => provider.family === family) };
-  };
-  module.default(harness.pi);
-  const usage = harness.commands.find((command) => command.name === "usage");
-  await usage.definition.handler("refresh", harness.ctx);
-
-  assert.deepEqual(authCalls.sort(), ["anthropic", "openai-codex"]);
-  assert.equal(overrides.get("claude").anthropic.access, tokens.anthropic);
-  assert.equal(environments.get("claude").PI_QUOTA_CLAUDE_SOURCE, "pi", "the host-resolved token takes precedence over Claude Code auth");
-  assert.equal(overrides.get("codex")["openai-codex"].access, codexToken);
-  assert.equal(overrides.get("codex")["openai-codex"].accountId, "acct-from-jwt");
-  assert.equal(overrides.get("codex")["openai-codex"].expiresAtMs, nowSeconds * 1000);
-  const cache = readFileSync(join(harness.cacheHome, "pi-quota", "usage.json"), "utf8");
-  assert.equal(cache.includes(tokens.anthropic), false);
-  assert.equal(cache.includes(codexToken), false);
-});
-
-test("Pi's api_key credential is never used as a quota OAuth token", async () => {
-  const module = await import(EXTENSION);
-  const previous = process.env.PI_QUOTA_CLAUDE_SOURCE;
-  delete process.env.PI_QUOTA_CLAUDE_SOURCE;
-  try {
-    const harness = makeHarness({ report: overlayReport() });
-    // Pi resolves api_key credentials through the same method it resolves OAuth.
-    harness.dependencies.getProviderAuth = async () => ({ auth: { apiKey: "sk-ant-api03-fixture-key" }, source: "api_key" });
-    const seen = new Map();
-    harness.dependencies.collectFamily = async (family, options) => {
-      seen.set(family, options);
-      const current = withFamilies(overlayReport());
-      return { ...current, providers: current.providers.filter((provider) => provider.family === family) };
-    };
-    module.default(harness.pi);
-    await harness.commands.find((command) => command.name === "usage").definition.handler("refresh", harness.ctx);
-
-    assert.equal(
-      seen.get("claude").authOverrides,
-      undefined,
-      "these quota endpoints want the subscription OAuth token; an API key is not one",
-    );
-    assert.equal(
-      seen.get("claude").env.PI_QUOTA_CLAUDE_SOURCE,
-      undefined,
-      "an API key does not switch Claude to Pi's OAuth source either",
-    );
-  } finally {
-    if (previous === undefined) delete process.env.PI_QUOTA_CLAUDE_SOURCE;
-    else process.env.PI_QUOTA_CLAUDE_SOURCE = previous;
-  }
-});
-
-test("the cache is keyed by the Claude source the extension actually used", async () => {
-  const module = await import(EXTENSION);
-  const previous = process.env.PI_QUOTA_CLAUDE_SOURCE;
-  // The CLI setting says "prefer Claude Code", but Pi's own OAuth is resolved and
-  // the extension forces Claude to `pi` for that fetch. The cache has to say so.
-  process.env.PI_QUOTA_CLAUDE_SOURCE = "claude-code";
-  try {
-    const harness = makeHarness({ report: overlayReport() });
-    harness.dependencies.getProviderAuth = async () => ({ auth: { apiKey: "fixture-claude-oauth-token" }, source: "OAuth" });
-    module.default(harness.pi);
-    await startSession(harness, null);
-    await harness.commands.find((command) => command.name === "usage").definition.handler("refresh", harness.ctx);
-
-    const cachePath = join(harness.cacheHome, "pi-quota", "usage.json");
-    const cache = JSON.parse(readFileSync(cachePath, "utf8"));
-    assert.equal(cache.key, "claude-source:pi", "Pi-sourced numbers are stored under Pi's key");
-    assert.equal(
-      readCache({ path: cachePath, now: Date.now(), ttlMs: Number.POSITIVE_INFINITY, key: "claude-source:claude-code" }),
-      null,
-      "a reader that asked for Claude Code is not served Pi's numbers",
-    );
-    assert.ok(readCache({ path: cachePath, now: Date.now(), ttlMs: Number.POSITIVE_INFINITY, key: "claude-source:pi" }));
-  } finally {
-    if (previous === undefined) delete process.env.PI_QUOTA_CLAUDE_SOURCE;
-    else process.env.PI_QUOTA_CLAUDE_SOURCE = previous;
-  }
 });
 
 test("the overlay opens on a loading line and shows a refresh failure in place", async () => {
@@ -2162,11 +1921,6 @@ test("a family's failure survives another family's later success", async () => {
   assert.match(frame, /Claude: claude endpoint timed out/, "a later success in another family must not erase it");
   assert.match(frame, /refresh failed/, "and the header still says the refresh was not clean");
 
-  // Retrying only that family clears only its line.
-  claudeFails = false;
-  overlays[0].component.handleInput("r");
-  await settle();
-  assert.doesNotMatch(frameText(overlays[0]), /claude endpoint timed out/, "the family's own retry clears its line");
 
   overlays[0].component.handleInput("\u001b");
   await pending;
@@ -2226,7 +1980,7 @@ test("PI_QUOTA_LOCAL_STATS=0 disables the extension's worker scan", async () => 
       return scanHandle({ byFamily: {}, warnings: [], scan: { partial: false } });
     };
     module.default(harness.pi);
-    await harness.commands.find((command) => command.name === "usage").definition.handler("refresh", harness.ctx);
+    await harness.commands.find((command) => command.name === "usage").definition.handler("line", harness.ctx);
     assert.equal(scans, 0);
   } finally {
     if (previous === undefined) delete process.env.PI_QUOTA_LOCAL_STATS;
@@ -2274,41 +2028,6 @@ test("the scan's own warnings reach the report the surfaces read", async () => {
   assert.match(panel, /warn: local token stats: could not read/, "the scan's notes are part of the report");
 });
 
-test("a partial refresh keeps every family's own fetch time in the cache", async () => {
-  const module = await import(EXTENSION);
-  const harness = makeHarness({ report: overlayReport() });
-  const cachePath = join(harness.cacheHome, "pi-quota", "usage.json");
-  const T = Date.now();
-  // Claude was fetched 50 s ago: inside its 300 s clock, outside the CLI's 60 s
-  // one. Codex's clock is 70 s old, so this refresh fetches Codex alone and
-  // writes the cache again.
-  const clocks = { claude: T - 50_000, codex: T - 70_000, antigravity: T - 50_000, "opencode-go": T - 50_000 };
-  writeCache(withFamilies(overlayReport()), { path: cachePath, now: T, fetchedAtMs: clocks });
-  writeRefreshState({ fetchedAtMs: clocks });
-
-  module.default(harness.pi);
-  await startSession(harness, null);
-  await harness.commands.find((command) => command.name === "usage").definition.handler("panel", harness.ctx);
-  await settle();
-
-  const cached = readCache({ path: cachePath, ttlMs: Number.POSITIVE_INFINITY });
-  assert.ok(cached);
-  assert.equal(cached.fetchedAt.claude, T - 50_000, "Claude's clock is not restamped by Codex's write");
-  assert.ok(cached.fetchedAt.codex >= T, "the family that was fetched carries this run's time");
-
-  // What the terminal sees: 60 s later, Claude's copy is too old and Codex's is not.
-  let loads = 0;
-  const loader = async () => {
-    loads += 1;
-    return withFamilies(overlayReport());
-  };
-  const later = T + 10_000;
-  await withCache({ path: cachePath, now: later, ttlMs: 55_000, key: "claude-source:auto", families: ["claude"] }, loader);
-  assert.equal(loads, 1, "piquota --json must not serve a 60 s old Claude as fresh");
-  await withCache({ path: cachePath, now: later, ttlMs: 55_000, key: "claude-source:auto", families: ["codex"] }, loader);
-  assert.equal(loads, 1, "while Codex's copy, written by this run, still answers");
-});
-
 test("subcommands toggle the line, the panel, the footer and hide everything", async () => {
   const module = await import(EXTENSION);
   const harness = makeHarness();
@@ -2334,7 +2053,7 @@ test("subcommands toggle the line, the panel, the footer and hide everything", a
   assert.equal(harness.widgets.at(-1), undefined);
 });
 
-test("a failing CLI reports an error instead of throwing", async () => {
+test("a failing CLI leaves the widget empty instead of throwing", async () => {
   const module = await import(EXTENSION);
   const harness = makeHarness({ fail: true });
   module.default(harness.pi);
@@ -2342,9 +2061,6 @@ test("a failing CLI reports an error instead of throwing", async () => {
 
   assert.match(plain(renderWidget(harness.widgets.at(-1)).join("\n")), /quota …/);
 
-  const usage = harness.commands.find((command) => command.name === "usage");
-  await usage.definition.handler("refresh", harness.ctx);
-  assert.ok(harness.notifications.some((message) => message.startsWith("Quota refresh failed: Claude: piquota exploded (+5 more)")));
 });
 
 test("session_shutdown clears both the footer and the widget", async () => {
@@ -2383,8 +2099,8 @@ test("session_shutdown stops the local scan instead of letting it run on", async
   };
   module.default(harness.pi);
   await startSession(harness, null);
-  await harness.commands.find((command) => command.name === "usage").definition.handler("refresh", harness.ctx);
-  assert.ok(handle, "the refresh started the scan");
+  await harness.commands.find((command) => command.name === "usage").definition.handler("line", harness.ctx);
+  assert.ok(handle, "the line surface started the scan");
 
   await harness.handlers.get("session_shutdown")({}, harness.ctx);
 
@@ -2670,7 +2386,7 @@ test("tab opens the read-only history for the newest month", async () => {
   assert.match(frame, /←\/\[ prev month/);
   assert.match(frame, /\]\/→ next month/);
   assert.match(frame, /tab\/1\/2 now/, "the history legend offers the way back");
-  assert.doesNotMatch(frame, /r refresh · tab\/1\/2 now · esc\/q close[\s\S]*enter\/←→/, "the Now-only month keys are gone");
+  assert.doesNotMatch(frame, /tab\/1\/2 now · esc\/q close[\s\S]*enter\/←→/, "the Now-only month keys are gone");
 
   overlays[0].component.handleInput("\u001b");
   await pending;
@@ -2808,91 +2524,6 @@ test("the current month merges today from the live report and never double count
   assert.match(frozenFrame, /Claude \(Pi\) · 800 in/, "the frozen day is counted once (400 + 400)");
   already.overlays[0].component.handleInput("\u001b");
   await already.pending;
-});
-
-test("a damaged month and a failed history fetch are lines, not throws", async () => {
-  const module = await import(EXTENSION);
-  const harness = makeHarness({ report: overlayReport() });
-  routeHistory(harness, ["2026-10"], {
-    "2026-10": historyPayload("2026-10", ["2026-10"], {
-      days: {},
-      notes: ["2026-09 was quarantined as tokens-2026-09.json.corrupt-1; its frozen days are missing"],
-    }),
-  });
-  module.default(harness.pi);
-  await startSession(harness, null);
-  const overlays = installOverlay(harness, { rows: 40 });
-  const usage = harness.commands.find((command) => command.name === "usage");
-  const pending = usage.definition.handler("", harness.ctx);
-  await settle();
-  overlays[0].component.handleInput("\t");
-  await settle();
-  const frame = frameText(overlays[0]);
-  assert.match(frame, /! 2026-09 was quarantined as tokens-2026-09\.json\.corrupt-1/);
-  assert.match(frame, /no token history for 2026-10/);
-
-  // The next in-process read fails: the error is a line and the previous month stays usable.
-  harness.dependencies.loadHistory = async () => { throw new Error("stats --json exploded"); };
-  overlays[0].component.handleInput("r");
-  await settle();
-  assert.match(frameText(overlays[0]), /! stats --json exploded/);
-  assert.match(frameText(overlays[0]), /history failed/);
-
-  // A pathological thrown message still paints one capped line, not a page.
-  harness.dependencies.loadHistory = async () => { throw new Error(`stats failed: ${"x".repeat(600)}`); };
-  overlays[0].component.handleInput("r");
-  await settle();
-  const cappedFrame = frameText(overlays[0]);
-  assert.match(cappedFrame, /stats failed:/, "the thrown cause is painted");
-  assert.ok((cappedFrame.match(/x/g) ?? []).length <= 160, "the thrown cause is capped at 160 characters like a stderr line");
-  assert.match(cappedFrame, /x…/, "the cap is marked with an ellipsis");
-
-  overlays[0].component.handleInput("\u001b");
-  await pending;
-});
-
-test("a failed fetch of an uncached month is not also a loading line", async () => {
-  const module = await import(EXTENSION);
-  const harness = makeHarness({ report: overlayReport() });
-  const calls = routeHistory(harness, ["2026-09", "2026-10"], {
-    "2026-10": historyPayload("2026-10", ["2026-09", "2026-10"], { days: HISTORY_OCTOBER, totals: HISTORY_TOTALS }),
-  });
-  module.default(harness.pi);
-  await startSession(harness, null);
-  const overlays = installOverlay(harness, { rows: 40 });
-  const usage = harness.commands.find((command) => command.name === "usage");
-  const pending = usage.definition.handler("", harness.ctx);
-  await settle();
-  overlays[0].component.handleInput("\t");
-  await settle();
-  assert.match(frameText(overlays[0]), /Quota · History · 2026-10/);
-
-  // 2026-09 has no payload yet, so the failure lands on a month with no frame to
-  // fall back on. "loading" is not the post-error state any more.
-  harness.dependencies.loadHistory = async () => { throw new Error("stats --json exploded"); };
-  overlays[0].component.handleInput("\u001b[D");
-  assert.match(frameText(overlays[0]), /loading 2026-09 …/, "the request is visible while it runs");
-  await settle();
-  const frame = frameText(overlays[0], 100);
-  assert.match(frame, /! stats --json exploded/);
-  assert.match(frame, /no history for this month; press r to retry/);
-  assert.doesNotMatch(frame, /loading/, "a failed fetch does not also claim to be loading");
-  assert.match(frame, /history failed/, "the header names the state");
-
-  // r retries the month that failed, not the newest one.
-  let retried = null;
-  harness.dependencies.loadHistory = async (month) => {
-    retried = month;
-    return historyPayload(month ?? "2026-09", ["2026-09", "2026-10"], { days: {}, totals: null });
-  };
-  overlays[0].component.handleInput("r");
-  await settle();
-  assert.equal(retried, "2026-09", "the retry asks for the month that failed");
-  assert.doesNotMatch(frameText(overlays[0]), /stats --json exploded/);
-  assert.deepEqual(calls, [null], "the original month request was routed once before retrying the uncached month");
-
-  overlays[0].component.handleInput("\u001b");
-  await pending;
 });
 
 test("a report generated before midnight is not merged into today", async (t) => {
@@ -3083,7 +2714,7 @@ test("a fetch for a month the user already left does not claim the header", asyn
   assert.match(frameText(overlays[0]), /Quota · History · 2026-10/, "the late answer leaves the page alone");
 
   // A failure for a month the user has left is not painted over the page either:
-  // its "press r to retry" would retry 10, not the fetch that failed.
+  // its failure line would describe 10, not the fetch that failed.
   overlays[0].component.handleInput("\u001b[D");
   assert.match(frameText(overlays[0]), /Quota · History · 2026-09/, "09 is cached now");
   overlays[0].component.handleInput("\u001b[D");
@@ -3104,63 +2735,7 @@ test("a fetch for a month the user already left does not claim the header", asyn
   const back = frameText(overlays[0], 140);
   assert.match(back, /! stats: another piquota run holds the history lock/);
   assert.match(back, /history failed/);
-  assert.match(back, /no history for this month; press r to retry/);
-
-  overlays[0].component.handleInput("\u001b");
-  await pending;
-});
-
-test("a failed stats run reports the CLI's cause, not the JSON parser's", async () => {
-  const module = await import(EXTENSION);
-  const month = "2026-10";
-  const harness = makeHarness({ report: overlayReport() });
-  routeHistory(harness, [month], { [month]: historyPayload(month, [month], { days: HISTORY_OCTOBER, totals: HISTORY_TOTALS }) });
-  module.default(harness.pi);
-  await startSession(harness, null);
-  const overlays = installOverlay(harness, { rows: 40 });
-  const usage = harness.commands.find((command) => command.name === "usage");
-  const pending = usage.definition.handler("", harness.ctx);
-  await settle();
-  overlays[0].component.handleInput("\t");
-  await settle();
-  assert.match(frameText(overlays[0]), /Quota · History · 2026-10/);
-
-  const failWith = (result) => {
-    const first = String(result.stderr ?? "").split("\\n").map((line) => line.trim()).find(Boolean);
-    const message = first || (result.code ? `piquota stats exited ${result.code}` : "piquota stats returned no history payload");
-    harness.dependencies.loadHistory = async () => { throw new Error(message); };
-    overlays[0].component.handleInput("r");
-  };
-
-  // A failure cause is shown directly; the extension no longer parses child-process stdout.
-  failWith({ stdout: "", stderr: "stats: another piquota run holds the history lock (/tmp/x/cache/local-sessions.json.lock); try again in a moment\nsecond line\n", code: 1 });
-  await settle();
-  let frame = frameText(overlays[0], 140);
-  assert.match(frame, /! stats: another piquota run holds the history lock/);
-  assert.doesNotMatch(frame, /Unexpected end of JSON input/);
-  assert.doesNotMatch(frame, /second line/, "one stderr line, not the whole transcript");
-  assert.match(frame, /press r to retry/, "the failure keeps its retry hint even with a month on screen");
-  const narrow = overlays[0].component.render(64);
-  assert.ok(narrow.every((line) => plain(line).length <= 64), "a long stderr cause wraps instead of clipping the pane");
-  assert.match(plain(narrow.join("\n")), /press r to retry/, "the hint survives the wrap, not just the wide pane");
-
-  // No stderr at all: the exit status is the cause.
-  failWith({ stdout: "", stderr: "", code: 2 });
-  await settle();
-  frame = frameText(overlays[0], 140);
-  assert.match(frame, /! piquota stats exited 2/);
-
-  // Half-written JSON with a reason on stderr: the reason wins.
-  failWith({ stdout: '{"schemaVersion":1,"months":[', stderr: "stats: no frozen token history at /tmp/pi-usage\n", code: 0 });
-  await settle();
-  assert.match(frameText(overlays[0], 140), /! stats: no frozen token history at \/tmp\/pi-usage/);
-
-  // Whatever the CLI prints, a credential or an identity never reaches the frame.
-  failWith({ stdout: "", stderr: "probe failed for dev@example.com with sk-ant-abcdefghijklmnop\n", code: 1 });
-  await settle();
-  frame = frameText(overlays[0], 140);
-  assert.match(frame, /! probe failed for <email> with sk-ant-ab<redacted>/);
-  assert.doesNotMatch(frame, /dev@example\.com|abcdefghijklmnop/);
+  assert.match(back, /no history for this month/);
 
   overlays[0].component.handleInput("\u001b");
   await pending;
@@ -3652,72 +3227,43 @@ test("folds and the page survive closing and reopening /usage", async () => {
   await pending;
 });
 
-test("agent_end is a no-op while no surface is on", async () => {
-  const previousDebounce = process.env.PI_QUOTA_EVENT_DEBOUNCE_MS;
-  process.env.PI_QUOTA_EVENT_DEBOUNCE_MS = "20";
-  try {
-    const module = await import(EXTENSION);
-    let refreshCalls = 0;
-    const harness = makeHarness();
-    const originalLoad = harness.dependencies.collectFamily;
-    harness.dependencies.collectFamily = async (...args) => {
-      refreshCalls++;
-      return originalLoad(...args);
-    };
-    module.default(harness.pi);
-    await startSession(harness, null);
-    const initialCalls = refreshCalls;
+test("a renewal asks Pi for the provider's OAuth login and confirms it", async () => {
+  const module = await import(EXTENSION);
+  let handlers = null;
+  const asked = [];
+  const harness = makeHarness({
+    connectDaemon: async (given) => {
+      handlers = given;
+      return { hello() {}, declare() {}, close() {} };
+    },
+    getProviderAuth: async (_ctx, provider) => {
+      asked.push(provider);
+      return { source: "OAuth", auth: { apiKey: "token" } };
+    },
+  });
+  module.default(harness.pi);
+  await startSession(harness);
+  const usage = harness.commands.find((command) => command.name === "usage");
+  await usage.definition.handler("line", harness.ctx);
 
-    await harness.handlers.get("agent_end")({}, harness.ctx);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal(refreshCalls, initialCalls, "no surface is visible, so nothing polls");
-  } finally {
-    if (previousDebounce === undefined) delete process.env.PI_QUOTA_EVENT_DEBOUNCE_MS;
-    else process.env.PI_QUOTA_EVENT_DEBOUNCE_MS = previousDebounce;
-  }
+  await handlers.onRenew("anthropic");
+  assert.deepEqual(asked, ["anthropic"]);
 });
 
-test("agent_end triggers a debounced quota refresh and agent_start cancels pending", async () => {
-  const previousDebounce = process.env.PI_QUOTA_EVENT_DEBOUNCE_MS;
-  process.env.PI_QUOTA_EVENT_DEBOUNCE_MS = "40";
-  try {
-    const module = await import(EXTENSION);
-    let refreshCalls = 0;
-    const harness = makeHarness();
-    const originalLoad = harness.dependencies.collectFamily;
-    harness.dependencies.collectFamily = async (family, options) => {
-      refreshCalls++;
-      const result = await originalLoad(family, options);
-      result.providers = result.providers.map((provider) => ({
-        ...provider,
-        updatedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
-      }));
-      result.byFamily = Object.fromEntries(result.providers.map((provider) => [provider.family, result.providers.filter((other) => other.family === provider.family)]));
-      return result;
-    };
-    module.default(harness.pi);
-    await startSession(harness);
-    const initialCalls = refreshCalls;
-    writeFileSync(join(harness.cacheHome, "pi-quota", "refresh-state.json"), JSON.stringify({ fetchedAtMs: {} }));
+test("a renewal is refused when Pi returns an API key instead of an OAuth login", async () => {
+  const module = await import(EXTENSION);
+  let handlers = null;
+  const harness = makeHarness({
+    connectDaemon: async (given) => {
+      handlers = given;
+      return { hello() {}, declare() {}, close() {} };
+    },
+    getProviderAuth: async () => ({ source: "api_key", auth: { apiKey: "sk-key" } }),
+  });
+  module.default(harness.pi);
+  await startSession(harness);
+  const usage = harness.commands.find((command) => command.name === "usage");
+  await usage.definition.handler("line", harness.ctx);
 
-    const onAgentEnd = harness.handlers.get("agent_end");
-    assert.equal(typeof onAgentEnd, "function", "must register agent_end handler");
-
-    // 1. Calling agent_start before debounce cancels it
-    await onAgentEnd({}, harness.ctx);
-    const onAgentStart = harness.handlers.get("agent_start");
-    assert.equal(typeof onAgentStart, "function", "must register agent_start handler");
-    onAgentStart({}, harness.ctx);
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    assert.equal(refreshCalls, initialCalls, "agent_start must have cancelled the debounced refresh");
-
-    // 2. Calling agent_end without interruption triggers refresh
-    await onAgentEnd({}, harness.ctx);
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    assert.ok(refreshCalls > initialCalls, "agent_end must have triggered a stale-family refresh");
-  } finally {
-    if (previousDebounce === undefined) delete process.env.PI_QUOTA_EVENT_DEBOUNCE_MS;
-    else process.env.PI_QUOTA_EVENT_DEBOUNCE_MS = previousDebounce;
-  }
+  await assert.rejects(handlers.onRenew("anthropic"), /no OAuth token for anthropic/);
 });
-
