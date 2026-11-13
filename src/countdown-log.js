@@ -7,6 +7,8 @@ import { appendFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { jectable } from "#jectable";
+
 const LOG_PATH = join(homedir(), ".pi", "agent", "pi-usage", "5h-countdown.log");
 const FIVE_HOURS = 18_000;
 const TOLERANCE_SECONDS = 60;
@@ -26,7 +28,7 @@ function resultText(window) {
  * @param {unknown} raw  The 5h window exactly as the server sent it.
  * @param {import("./model.js").QuotaWindow & { unopened?: boolean }} window
  */
-export function logCountdown(family, raw, window) {
+export const logCountdown = jectable("logCountdown", (family, raw, window) => {
   const unusedButStarted =
     window.usedPercent === 0 &&
     window.unopened !== true &&
@@ -43,4 +45,4 @@ export function logCountdown(family, raw, window) {
     ...(unusedButStarted ? { flag: FLAG } : {}),
   };
   appendFileSync(LOG_PATH, `${new Date().toISOString()} ${family} ${JSON.stringify(entry)}\n`);
-}
+});

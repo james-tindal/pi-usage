@@ -9,8 +9,14 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { jectable } from "#jectable";
+
 const DEFAULT_TIMEOUT_MS = 15000;
 const FAILURE_LOG = join(homedir(), ".pi", "agent", "api-failures.log");
+
+const appendFailure = jectable("appendFailure", (url, result) => {
+  appendFileSync(FAILURE_LOG, `${new Date().toISOString()} ${url} status=${result.status} ${result.error}\n`);
+});
 
 /**
  * The package's own User-Agent, sent on every request that does not set one.
@@ -126,7 +132,7 @@ async function readAuthMessage(response) {
 export async function requestJson(url, options = {}) {
   const result = await sendJson(url, options);
   if (!result.ok) {
-    appendFileSync(FAILURE_LOG, `${new Date().toISOString()} ${url} status=${result.status} ${result.error}\n`);
+    appendFailure(url, result);
   }
   return result;
 }

@@ -3,6 +3,12 @@
  * appears in this directory.
  */
 
+import { inject } from "jectable";
+
+// Failure and countdown logs are never written during tests.
+inject("appendFailure", () => {});
+inject("logCountdown", () => {});
+
 /**
  * Build a response object with the surface `requestJson` consumes.
  *
