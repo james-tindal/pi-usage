@@ -208,16 +208,6 @@ export function accountLabel(slot) {
 }
 
 /**
- * @param {string} slot
- * @returns {number}
- */
-export function accountOrder(slot) {
-  if (slot === "") return -1;
-  const numeric = Number.parseInt(slot, 10);
-  return Number.isFinite(numeric) ? numeric : Number.MAX_SAFE_INTEGER;
-}
-
-/**
  * @returns {Bucket}
  */
 export function emptyBucket() {

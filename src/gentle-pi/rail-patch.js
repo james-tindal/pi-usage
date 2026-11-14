@@ -24,7 +24,6 @@ export const GENTLE_PI_PART = "quota";
 
 const LAYOUT_RELATIVE = join("lib", "shell-sidebar-layout.ts");
 const BACKUP_SUFFIX = ".pi-quota-backup";
-const TEMP_SUFFIX = ".pi-quota-tmp";
 
 /** Default package roots, in the order a Pi installation is likely to have them. */
 const PACKAGE_ROOTS = [

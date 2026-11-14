@@ -62,8 +62,6 @@ function isTruthyFlag(value) {
  * choice is a preference, never a fallback: only the selected source is tried, so
  * a broken preferred source is reported instead of silently masked by the other.
  */
-export const CLAUDE_SOURCE_MODES = ["auto", "claude-code", "pi"];
-
 /**
  * @param {unknown} value
  * @returns {"auto" | "claude-code" | "pi"}
@@ -615,16 +613,6 @@ function refreshHint(credential) {
   return credential.sourceKind === "claude-code"
     ? "run `claude` once to refresh it"
     : "use that provider in Pi to refresh it";
-}
-
-/**
- * Convenience accessor used by the renderers.
- *
- * @param {PiQuotaReport} report
- * @returns {import("./model.js").QuotaResult | null}
- */
-export function firstForFamily(report, family) {
-  return report.byFamily[family]?.[0] ?? null;
 }
 
 /**
