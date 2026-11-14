@@ -8,8 +8,8 @@
  * The slow clock exists for one reason, and it only applies to one provider:
  * Anthropic's usage endpoint answers `429` when it is polled every minute. Every
  * other provider is happy at a minute, and a throttle is already handled by
- * `backoff.js` (that family pauses for at least five minutes) plus `sticky.js`
- * (the card keeps its last real reading), so a short clock cannot hammer anything.
+ * `backoff.js` (that family pauses for at least five minutes), so a short clock
+ * cannot hammer anything.
  *
  * This module gives each family its own clock, fetches only what is stale, and
  * merges the result back into the one canonical report every other surface reads.

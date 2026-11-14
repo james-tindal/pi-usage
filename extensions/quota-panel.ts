@@ -42,8 +42,6 @@ import { connectDaemon } from "../src/daemon-client.js";
 import { windowsFromHeaders } from "../src/providers/claude.js";
 import { windowsFromHeaders as codexWindowsFromHeaders } from "../src/providers/codex.js";
 
-// The in-process collector does not pass through the CLI's sticky layer, so this
-// extension applies the same last-good merge as the CLI before painting or publishing.
 // The classifier below mirrors src/providers/error-kind.js so the extension can
 // render category-specific glyphs without depending on the repo.
 

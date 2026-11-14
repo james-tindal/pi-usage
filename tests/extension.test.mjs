@@ -17,7 +17,6 @@ import test from "node:test";
 import { mergeReportIntoCache, readCache, withCache, writeCache } from "../src/cache.js";
 import { enabledFamilies, FAMILIES } from "../src/engine.js";
 import { writeRefreshState } from "../src/refresh.js";
-import { mergeLastGood } from "../src/sticky.js";
 
 const EXTENSION = new URL("./extension-test-entry.mjs", import.meta.url).href;
 const RAIL_PATCH_MODULE = fileURLToPath(new URL("../src/gentle-pi/rail-patch.js", import.meta.url));
@@ -2266,31 +2265,6 @@ test("renderLine excludes notConfigured providers using the flag, not the error 
   const line = plain(renderWidget(harness.widgets.at(-1)).join("\n"));
   assert.match(line, /Codex:\?/);
   assert.equal(line.includes("Claude"), false);
-});
-
-test("when mergeLastGood restores a transient failure, the line paints the carried value and not !", async () => {
-  const path = join(mkdtempSync(join(tmpdir(), "pi-quota-extension-")), "last-good.json");
-  const good = structuredClone(REPORT.providers[0]);
-  const initial = withFamilies({ generatedAt: "2030-01-01T00:00:00.000Z", sources: [], warnings: [], providers: [good] });
-  mergeLastGood(initial, { path, now: 1_000 });
-  const failed = withFamilies({
-    generatedAt: "2030-01-01T00:01:00.000Z",
-    sources: [],
-    warnings: [],
-    providers: [{ ...good, windows: [], error: "request timed out", ok: false, note: null }],
-  });
-  const merged = mergeLastGood(failed, { path, now: 61_000 }).report;
-  const module = await import(EXTENSION);
-  const harness = makeHarness({ report: merged });
-  module.default(harness.pi);
-  await startSession(harness);
-
-  const line = plain(renderWidget(harness.widgets.at(-1)).join("\n"));
-  assert.match(line, /Claude:\s+○\s+4%/);
-  assert.equal(line.includes("Claude:!"), false);
-  const usage = harness.commands.find((command) => command.name === "usage");
-  await usage.definition.handler("panel", harness.ctx);
-  assert.match(plain(renderWidget(harness.widgets.at(-1)).join("\n")), /last known values, 1 min old/);
 });
 
 test("renderPanel footer lists notConfigured providers using the flag", async () => {

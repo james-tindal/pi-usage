@@ -28,7 +28,6 @@ import { mergeReportIntoCache, resolveCachePath, writeCache } from "./cache.js";
 import { collectFamily as collectEngineFamily, FAMILIES, normalizeClaudeSourceMode } from "./engine.js";
 import { readRefreshState, resolveFamilyTtls, staleFamilies, writeRefreshState } from "./refresh.js";
 import { resolveSocketPath } from "./daemon-client.js";
-import { mergeLastGood } from "./sticky.js";
 
 /** How often the schedule is checked. Each family still waits for its own clock. */
 export const TICK_MS = 60_000;
@@ -243,9 +242,10 @@ export async function startDaemon(options = {}) {
     // A Pi OAuth login for Claude means Pi's own token is the one to quote.
     const fetchEnv = family === "claude" ? claudeEnvForPiLogin(env, home) : env;
     const collected = await collect(family, { env: fetchEnv, home, localStats: false });
-    const fragment = mergeLastGood(collected, { env: fetchEnv, home }).report;
+    const failure = collected.byFamily?.[family]?.find((provider) => !provider.ok)?.error ?? null;
     return {
-      fragment,
+      fragment: collected,
+      failure,
       claudeSource: family === "claude" ? normalizeClaudeSourceMode(fetchEnv.PI_QUOTA_CLAUDE_SOURCE) : undefined,
     };
   }
@@ -304,9 +304,14 @@ export async function startDaemon(options = {}) {
    * Merge one family's fresh result into the report, persist it and tell every window.
    *
    * @param {string} family
-   * @param {{ fragment: any, claudeSource: string | undefined }} result
+   * @param {{ fragment: any, failure: string | null, claudeSource: string | undefined }} result
    */
-  function acceptResult(family, { fragment, claudeSource }) {
+  function acceptResult(family, { fragment, failure, claudeSource }) {
+    // A failed fetch never replaces windows we already hold. Throwing leaves the
+    // family's clock alone, so the next tick retries it and startFetch logs it.
+    if (failure && report.byFamily?.[family]?.length > 0) {
+      throw new Error(`${family} fetch failed, keeping last known values: ${failure}`);
+    }
     report = mergeReportIntoCache(report, fragment);
     fetchedAtMs[family] = Date.now();
     if (family === "claude" && claudeSource !== undefined) {

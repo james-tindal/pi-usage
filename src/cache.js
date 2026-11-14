@@ -316,6 +316,18 @@ export async function withCache(options, loader) {
   }
   const report = await loader();
   const isPartial = Array.isArray(requested) && requested.length > 0;
-  writeCache(report, { ...options, merge: isPartial || options.merge });
-  return { report, cached: false, ageMs: 0 };
+  const cached = readCache({ ...options, ttlMs: Number.POSITIVE_INFINITY })?.report;
+  const failed = Object.keys(report.byFamily).filter((family) => !report.byFamily[family].some((result) => result.ok));
+  // A failed family is never written. It is shown from the cache when the cache has a good copy.
+  const kept = failed.filter((family) => cached?.byFamily?.[family]?.some((result) => result.ok));
+  const shownByFamily = { ...report.byFamily };
+  for (const family of kept) shownByFamily[family] = cached.byFamily[family];
+  const shown = { ...report, byFamily: shownByFamily, providers: Object.values(shownByFamily).flat() };
+  const written = {
+    ...report,
+    byFamily: Object.fromEntries(Object.entries(report.byFamily).filter(([family]) => !failed.includes(family))),
+    providers: report.providers.filter((provider) => !failed.includes(provider.family)),
+  };
+  writeCache(written, { ...options, merge: isPartial || options.merge || failed.length > 0 });
+  return { report: shown, cached: false, ageMs: 0 };
 }

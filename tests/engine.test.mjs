@@ -407,38 +407,6 @@ test("withCache merges a partial family query without poisoning the full cache",
   assert.deepEqual(Object.keys(cachedFull.report.byFamily).sort(), ["antigravity", "claude", "codex", "devin", "mistral", "opencode-go"]);
 });
 
-test("the terminal surface also shows last known values while a provider is throttled", async () => {
-  const { mergeLastGood } = await import("../src/sticky.js");
-  const { mkdtempSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const dir = mkdtempSync(join(tmpdir(), "pi-quota-cli-lastgood-"));
-  const NOW = 1_800_000_000_000;
-
-  const healthy = {
-    engine: "pi-quota", schemaVersion: 1, readOnly: true, generatedAt: new Date(NOW).toISOString(),
-    sources: [], warnings: [],
-    providers: [{ family: "claude", label: "Claude (Pi)", account: "fixture@example.com", plan: null,
-      windows: [{ id: "5h", label: "5h window", usedPercent: 4, remainingPercent: 96, resetsAt: null,
-        resetsInSec: 3600, windowSeconds: null, note: null }],
-      error: null, ok: true, updatedAt: new Date(NOW).toISOString(), source: "/tmp/auth.json", expiresInMin: 60 }],
-    byFamily: {},
-  };
-  healthy.byFamily = { claude: healthy.providers };
-
-  mergeLastGood(healthy, { env: {}, home: dir, now: NOW });
-
-  const throttled = {
-    ...healthy,
-    providers: [{ ...healthy.providers[0], ok: false, windows: [], error: "backing off after a throttle: next attempt in 120s" }],
-  };
-  throttled.byFamily = { claude: throttled.providers };
-
-  const { report } = mergeLastGood(throttled, { env: {}, home: dir, now: NOW + 60_000 });
-  assert.equal(report.providers[0].ok, true, "the terminal must not show n/a while merely throttled");
-  assert.equal(report.providers[0].windows[0].remainingPercent, 96);
-  assert.match(report.providers[0].note ?? "", /last known values, 1 min old/);
-});
-
 test("the Claude Code CLI source wins over Pi's own anthropic entry when both exist", async () => {
   const home = mkdtempSync(join(tmpdir(), "pi-quota-claude-src-"));
   const usersRoot = join(home, "no-windows-profiles");
