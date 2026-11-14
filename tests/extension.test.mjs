@@ -176,18 +176,18 @@ function scanHandle(result, { stop } = {}) {
  * Stands in for the quota daemon. For each family it runs the same collection the
  * daemon runs, and delivers the report and the fetch events the way the daemon does.
  *
- * @param {() => Record<string, any>} getDependencies
+ * @param {() => { collectFamily: (family: string, options: object) => Promise<any> }} getDaemon
  */
-function fakeDaemonConnect(getDependencies, work, gate = { current: null }) {
+function fakeDaemonConnect(getDaemon, work, gate = { current: null }) {
   return async (handlers) => {
     const publish = async () => {
-      const deps = getDependencies();
+      const daemon = getDaemon();
       // The daemon fetches every due family at once, so the fake does too.
       const results = await Promise.all(enabledFamilies({ env: process.env, requested: FAMILIES }).map(async (family) => {
         handlers.onEvent({ type: "fetching", family, active: true });
         if (gate.current) await gate.current;
         try {
-          const part = await deps.collectFamily(family, {});
+          const part = await daemon.collectFamily(family, {});
           handlers.onEvent({ type: "family-ok", family });
           return part;
         } catch (error) {
@@ -224,18 +224,20 @@ function makeHarness(options = {}) {
   };
   const cacheHome = options.cacheHome ?? mkdtempSync(join(tmpdir(), "pi-quota-extension-cache-"));
   process.env.XDG_CACHE_HOME = cacheHome;
-  const dependencies = {
+  const daemon = {
     collectFamily: options.collectFamily ?? (async (family) => {
       if (options.fail) throw new Error("piquota exploded");
       const current = withFamilies(options.report ?? REPORT);
       return { ...current, localStats: current.localStats ?? {}, localStatsMeta: current.localStatsMeta ?? null };
     }),
+  };
+  const dependencies = {
     startLocalStats: options.startLocalStats ?? (() => scanHandle({ byFamily: options.report?.localStats ?? {}, warnings: [], scan: options.report?.localStatsMeta ?? { partial: false } })),
     getProviderAuth: options.getProviderAuth ?? (async () => undefined),
     loadHistory: options.loadHistory ?? (async (month) => historyPayload(month ?? "2030-01", [month ?? "2030-01"])),
     publishOmarchy: options.publishOmarchy ?? (() => {}),
     railPatcherPath: testRailPatcherPath,
-    connectDaemon: options.connectDaemon ?? fakeDaemonConnect(() => dependencies, daemonWork, options.daemonGate),
+    connectDaemon: options.connectDaemon ?? fakeDaemonConnect(() => daemon, daemonWork, options.daemonGate),
     settingsPath: join(mkdtempSync(join(tmpdir(), "pi-usage-settings-")), "usage.json"),
   };
 
@@ -275,7 +277,7 @@ function makeHarness(options = {}) {
     },
   };
 
-  return { pi, ctx, commands, handlers, statuses, widgets, notifications, forbidden, dependencies, cacheHome };
+  return { pi, ctx, commands, handlers, statuses, widgets, notifications, forbidden, dependencies, daemon, cacheHome };
 }
 
 /**
@@ -1900,7 +1902,7 @@ test("a family's failure survives another family's later success", async () => {
     releaseCodex = resolve;
   });
   let claudeFails = true;
-  harness.dependencies.collectFamily = async (family) => {
+  harness.daemon.collectFamily = async (family) => {
     if (family === "claude" && claudeFails) throw new Error("claude endpoint timed out");
     if (family === "codex") await codexGate;
     const current = withFamilies(overlayReport());
@@ -1927,7 +1929,7 @@ test("a family's failure survives another family's later success", async () => {
 test("a multi-line failure is one row, not a broken frame", async () => {
   const module = await import(EXTENSION);
   const harness = makeHarness({ report: overlayReport() });
-  harness.dependencies.collectFamily = async () => {
+  harness.daemon.collectFamily = async () => {
     throw new Error("quota endpoint failed\n  at fetch (src/providers/claude.js:1:1)\n  at async collectQuota");
   };
   module.default(harness.pi);
@@ -2722,7 +2724,7 @@ test("History says provider refresh is running, because its today row waits on i
   routeHistory(harness, [month], { [month]: historyPayload(month, [month], { days: HISTORY_OCTOBER, totals: HISTORY_TOTALS }) });
   const releases = [];
   // Hold provider requests open: the overlay can paint History while any one remains active.
-  harness.dependencies.collectFamily = (family) => new Promise((resolve) => {
+  harness.daemon.collectFamily = (family) => new Promise((resolve) => {
     releases.push(() => {
       const providers = report.providers.filter((provider) => provider.family === family);
       resolve({ ...withFamilies(report), providers, byFamily: { [family]: providers } });

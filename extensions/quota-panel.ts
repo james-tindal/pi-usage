@@ -29,7 +29,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { collectFamily, enabledFamilies, FAMILIES } from "../src/engine.js";
+import { enabledFamilies, FAMILIES } from "../src/engine.js";
 import { historyJson } from "../src/cli/commands/stats.js";
 import { resolveAgentDir, resolveHistoryDir } from "../src/local/history.js";
 import { startLocalStatsWorker } from "../src/local/worker.js";
@@ -148,7 +148,6 @@ type LocalStatsScan = {
 };
 
 type ExtensionDependencies = {
-  collectFamily?: typeof collectFamily;
   startLocalStats?: () => LocalStatsScan;
   getProviderAuth?: (ctx: UiContext, provider: string) => Promise<{ auth?: { apiKey?: string }; accountId?: string; source?: string } | undefined>;
   loadHistory?: (month: string | null) => Promise<HistoryPayload> | HistoryPayload;
