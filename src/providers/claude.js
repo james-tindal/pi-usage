@@ -57,6 +57,26 @@ function windowFromObject(window, id, label, note, now) {
 }
 
 /**
+ * The 5h and weekly windows carried on a Messages reply's `anthropic-ratelimit-unified-*`
+ * headers. Utilization is a fraction (0.27 is 27%) and reset is epoch seconds.
+ *
+ * @param {Record<string, string | undefined>} headers
+ * @param {number} now
+ * @returns {import("../model.js").QuotaWindow[]}
+ */
+export function windowsFromHeaders(headers, now) {
+  /** @type {import("../model.js").QuotaWindow[]} */
+  const windows = [];
+  for (const [id, label, key] of [["5h", "5h window", "5h"], ["weekly", "Weekly window", "7d"]]) {
+    const utilization = finiteNumber(headers[`anthropic-ratelimit-unified-${key}-utilization`]);
+    if (utilization === null) continue;
+    const resets = parseReset(headers[`anthropic-ratelimit-unified-${key}-reset`], now);
+    windows.push(buildWindow({ id, label, usedPercent: utilization * 100, resetsAt: resets.resetsAt, now }));
+  }
+  return windows;
+}
+
+/**
  * Some accounts report windows only through the newer `limits[]` array.
  *
  * @param {unknown} limits
