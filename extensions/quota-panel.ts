@@ -37,13 +37,14 @@ import { publishRecords } from "../src/omarchy/publish.js";
 import { buildRecords } from "../src/omarchy/record.js";
 import { skippedFamilies } from "../src/cli/commands/omarchy.js";
 import { isKeyRelease, matchesKey, matchesPrintable } from "../src/overlay-keys.js";
-import { withCountdown } from "../src/model.js";
+import { humanDuration, windowRank, withCountdown } from "../src/model.js";
+import { errorCaption, errorGlyph, errorKind, isRecoverableError } from "../src/providers/error-kind.js";
+import { redact } from "../src/http.js";
+import { localDayKey } from "../src/local/pi-sessions.js";
+import { bar } from "../src/render/theme.js";
 import { connectDaemon } from "../src/daemon-client.js";
 import { windowsFromHeaders } from "../src/providers/claude.js";
 import { windowsFromHeaders as codexWindowsFromHeaders } from "../src/providers/codex.js";
-
-// The classifier below mirrors src/providers/error-kind.js so the extension can
-// render category-specific glyphs without depending on the repo.
 
 const STATUS_KEY = "00-quota";
 const WIDGET_KEY = "quota-line";
@@ -237,26 +238,6 @@ function usedOf(window: QuotaWindow | null): number | null {
 
 
 /**
- * Rank by how soon a window constrains you: 5h/session first, then daily,
- * weekly, monthly. Kept in sync with windowRank() in src/model.js.
- */
-function windowRank(window: QuotaWindow): number {
-  const seconds = window.windowSeconds;
-  if (typeof seconds === "number" && seconds > 0) {
-    if (seconds <= 6 * 3600) return 0;
-    if (seconds <= 36 * 3600) return 1;
-    if (seconds <= 8 * 86400) return 2;
-    if (seconds <= 31 * 86400) return 3;
-  }
-  const id = (window.id ?? "").toLowerCase();
-  if (/5h|session|hour|rolling/.test(id)) return 0;
-  if (/daily|day/.test(id)) return 1;
-  if (/weekly|week|7d/.test(id)) return 2;
-  if (/monthly|month|30d/.test(id)) return 3;
-  return 4;
-}
-
-/**
  * The window that represents a provider: the shortest one, so the row answers
  * "can I keep working right now". Prefers the window the CLI already chose.
  */
@@ -288,99 +269,6 @@ function firstPerFamily(providers: QuotaProvider[]): QuotaProvider[] {
     out.push(provider);
   }
   return out;
-}
-
-function bar(usedPercent: number | null, width = 10): string {
-  if (usedPercent === null) return "·".repeat(width);
-  const filled = Math.round((Math.max(0, Math.min(100, usedPercent)) / 100) * width);
-  return "█".repeat(filled) + "░".repeat(Math.max(0, width - filled));
-}
-
-function humanDuration(seconds: number | null): string {
-  if (seconds === null || !Number.isFinite(seconds)) return "unknown";
-  if (seconds <= 0) return "now";
-  const total = Math.round(seconds);
-  const days = Math.floor(total / 86400);
-  const hours = Math.floor((total % 86400) / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  if (days > 0) return `${days}d ${hours}h`;
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  if (minutes > 0) return `${minutes}m`;
-  return `${total}s`;
-}
-
-type ErrorKind = "transient" | "throttle" | "expired" | "auth" | "missing" | "unknown";
-
-/**
- * Classify a provider error so the renderer can paint a distinct glyph and
- * caption per cause. Mirrors src/providers/error-kind.js so the extension is
- * self-contained: the file lives in ~/.pi/agent/extensions and has no access
- * to the repo's `src/` tree.
- */
-function errorKind(error: string | null | undefined): ErrorKind {
-  if (!error || typeof error !== "string") return "unknown";
-  if (
-    /no [a-z-]+ credential|has no (anthropic|openai-codex|antigravity|opencode-go) (access )?token|no key stored|no "auth" cookie|no opencode\.ai session/i.test(
-      error,
-    )
-  ) {
-    return "missing";
-  }
-  if (
-    /token expired|token EXPIRED|token -?\d+m|expires in -\d+|sign-in expired|re-authenticate|expired or rejected|rejected by .* zen|rejected; run \/login|reconnect OpenCode in Pi/i.test(
-      error,
-    )
-  ) {
-    return "expired";
-  }
-  if (/HTTP 401|HTTP 403|401|403|unauthorized|forbidden|invalid_grant|token rejected/i.test(error)) {
-    return "auth";
-  }
-  if (/HTTP 429|rate limited|backing off|throttle/i.test(error)) {
-    return "throttle";
-  }
-  if (/HTTP 5\d\d|timed out|timeout|ECONNRESET|socket|network|fetch failed|ENOTFOUND|ETIMEDOUT|EPIPE|ECONNREFUSED|aborted|hang up/i.test(error)) {
-    return "transient";
-  }
-  return "unknown";
-}
-
-function isRecoverableError(error: string | null | undefined): boolean {
-  const kind = errorKind(error);
-  return kind === "transient" || kind === "throttle";
-}
-
-function errorGlyph(error: string | null | undefined): string {
-  switch (errorKind(error)) {
-    case "transient":
-      return "~";
-    case "throttle":
-      return "…";
-    case "expired":
-    case "auth":
-      return "!";
-    case "missing":
-      return "·";
-    default:
-      return "?";
-  }
-}
-
-function errorCaption(error: string | null | undefined): string {
-  switch (errorKind(error)) {
-    case "throttle":
-      return "rate-limited upstream";
-    case "transient":
-      return "upstream temporarily unavailable";
-    case "expired":
-      return "token expired";
-    case "auth":
-      return "credential rejected";
-    case "missing":
-      return "not configured";
-    default:
-      return "unavailable";
-  }
 }
 
 /**
@@ -1080,7 +968,7 @@ export function renderProviderLines(provider: QuotaProvider, theme: Theme, local
       const band = bandFor(used);
       const reset = window.resetsInSec === null ? "" : theme.fg("dim", ` · reset in ${humanDuration(window.resetsInSec)}`);
       lines.push(
-        `  ${label}  ${paint(band.color, band.glyph)} ${paint(band.color, bar(used))} ` +
+        `  ${label}  ${paint(band.color, band.glyph)} ${paint(band.color, bar(used, 10))} ` +
           `${paint(band.color, `${used.toFixed(used < 10 ? 1 : 0)}%`.padStart(5))} ` +
           `${theme.fg("dim", "used")}${reset}`,
       );
@@ -1355,21 +1243,11 @@ function updatedAtLabel(report: QuotaReport): string {
 }
 
 /**
- * Mask what must never reach a TUI frame or a scrollback. Mirrors
- * `src/http.js:redact` (this extension is one dependency-free file), and adds the
- * ANSI strip: a CLI's stderr can carry its own colour codes.
+ * Mask what must never reach a TUI frame or a scrollback: the ANSI colour codes
+ * a CLI's stderr can carry, then `src/http.js:redact`.
  */
 function redactCause(value: string): string {
-  return value
-    .replace(/\u001b\[[0-9;]*m/g, "")
-    .replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, "<email>")
-    .replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{4,}\b/g, "<jwt>")
-    .replace(/\b(sk-[A-Za-z0-9_-]{6})[A-Za-z0-9_-]+/g, "$1<redacted>")
-    .replace(/\b(ya29\.)[A-Za-z0-9_-]+/g, "$1<redacted>")
-    .replace(/\b(1\/\/)[A-Za-z0-9_-]+/g, "$1<redacted>")
-    .replace(/\b(rt\.[\w.]{4})[A-Za-z0-9_-]+/g, "$1<redacted>")
-    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, "$1<redacted>")
-    .replace(/\b((?:__Host-console_session|auth)=)[^;\s]+/gi, "$1<redacted>");
+  return redact(value.replace(/\u001b\[[0-9;]*m/g, ""));
 }
 
 /** A stderr line or a thrown message can quote a whole path list; the frame gets one line. */
@@ -1387,11 +1265,6 @@ function mergeWarnings(existing: string[], added: string[] | undefined): string[
     merged.push(warning);
   }
   return merged;
-}
-
-/** Local YYYY-MM-DD, the history's day key. */
-function localDayKey(now = new Date()): string {
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
 /** Local YYYY-MM, the history's month key. */
@@ -2042,11 +1915,11 @@ export class UsageOverlay {
     // which can be days old; merging either into today would add a frozen
     // yesterday to today. A stale report is skipped, and the tail says so.
     const now = new Date();
-    const today = localDayKey(now);
+    const today = localDayKey(now.getTime());
     const report = this.options.getReport();
     const generatedAt = report?.generatedAt ? new Date(report.generatedAt) : null;
     // An unparseable generatedAt is no evidence of today: it is skipped, silently.
-    const reportDay = generatedAt && !Number.isNaN(generatedAt.getTime()) ? localDayKey(generatedAt) : null;
+    const reportDay = generatedAt && !Number.isNaN(generatedAt.getTime()) ? localDayKey(generatedAt.getTime()) : null;
     const frozenToday = payload.days?.[today] ?? {};
     let mergedToday = false;
     let skippedReportDay: string | null = null;
