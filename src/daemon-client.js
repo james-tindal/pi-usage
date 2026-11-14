@@ -20,11 +20,13 @@ import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { computeBuildId } from "./build-id.js";
 import { resolveCachePath } from "./cache.js";
 
 const DAEMON_PATH = fileURLToPath(new URL("./daemon.js", import.meta.url));
 const CONNECT_TIMEOUT_MS = 3_000;
 const RETRY_MS = 100;
+const BUILD_WAIT_MS = 2_000;
 
 /**
  * The socket sits beside the report cache, so both follow the same XDG/HOME rules.
@@ -65,10 +67,17 @@ export async function connectDaemon(handlers, options = {}) {
   let spawned = false;
   /** @type {Error | null} */
   let spawnFailure = null;
+  const buildId = computeBuildId();
   for (;;) {
     try {
       const socket = await connectOnce(socketPath);
-      return createClient(socket, handlers);
+      const build = await readBuildLine(socket);
+      if (build === buildId) return createClient(socket, handlers);
+      // A daemon that is silent, or that reports another build, runs older code. Ask it to
+      // exit, then retry: the next connection finds no daemon and starts one from this code.
+      socket.end(`${JSON.stringify({ type: "shutdown" })}\n`);
+      await sleep(RETRY_MS);
+      continue;
     } catch (error) {
       if (!isNotRunning(error)) throw error;
       if (!spawned) {
@@ -204,3 +213,37 @@ function spawnDaemon(socketPath, onFailure) {
 
 /** @param {number} ms */
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The first line a daemon sends on connect carries its build id. Resolves to null when
+ * no line arrives in time, which is what an older daemon does.
+ *
+ * @param {import("node:net").Socket} socket
+ * @returns {Promise<string | null>}
+ */
+function readBuildLine(socket) {
+  return new Promise((resolve, reject) => {
+    let buffered = "";
+    socket.setEncoding("utf-8");
+    const finish = (settle, value) => {
+      clearTimeout(timer);
+      socket.off("data", onData);
+      socket.off("error", onError);
+      settle(value);
+    };
+    const timer = setTimeout(() => finish(resolve, null), BUILD_WAIT_MS);
+    const onError = (error) => finish(reject, error);
+    const onData = (chunk) => {
+      buffered += chunk;
+      const newline = buffered.indexOf("\n");
+      if (newline === -1) return;
+      try {
+        finish(resolve, JSON.parse(buffered.slice(0, newline)).build ?? null);
+      } catch (error) {
+        finish(reject, error);
+      }
+    };
+    socket.on("data", onData);
+    socket.on("error", onError);
+  });
+}

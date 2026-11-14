@@ -23,6 +23,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { checkFreshness, claudeEnvForPiLogin, loadPiCredentials } from "./auth/pi-auth.js";
+import { computeBuildId } from "./build-id.js";
 import { mergeReportIntoCache, resolveCachePath, writeCache } from "./cache.js";
 import { collectFamily as collectEngineFamily, FAMILIES, normalizeClaudeSourceMode } from "./engine.js";
 import { readRefreshState, resolveFamilyTtls, staleFamilies, writeRefreshState } from "./refresh.js";
@@ -66,6 +67,7 @@ export async function startDaemon(options = {}) {
   const renewTimeoutMs = options.renewTimeoutMs ?? RENEW_TIMEOUT_MS;
   const collect = options.collectFamily ?? collectEngineFamily;
   const ttls = resolveFamilyTtls({ families: FAMILIES });
+  const buildId = computeBuildId();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
 
   const stored = readStoredReport(cachePath);
@@ -100,6 +102,7 @@ export async function startDaemon(options = {}) {
     const client = { id: nextClientId++, socket, families: new Set() };
     clients.set(client.id, client);
     cancelIdle();
+    send(client, { type: "build", build: buildId });
 
     let buffered = "";
     socket.setEncoding("utf-8");
@@ -143,6 +146,12 @@ export async function startDaemon(options = {}) {
         return;
       case "usage":
         applyUsage(message);
+        return;
+      case "shutdown":
+        // A window found this daemon running older code. Close every window, so each
+        // reconnects to the daemon that replaces this one, then exit.
+        for (const other of clients.values()) other.socket.destroy();
+        stop();
         return;
       case "renewed":
         settleRenewal(message.provider, true, "renewed");
