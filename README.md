@@ -26,7 +26,7 @@ shuvquota, and it never writes to a credential file.
 | --- | --- |
 | Terminal | `piquota` · `piquota --json` · `piquota --status` · `piquota --compact` |
 | Pi TUI | `/usage` |
-| External / `rp-host` / automation | `piquota --json` (structured JSON feed with `primaryWindowId` and countdowns) |
+| External / `rp-host` / automation | `piquota --json` (structured JSON feed with countdowns) |
 | Omarchy Bar Panel | `piquota omarchy` (or systemd user timer via `--omarchy-timer`) |
 
 > [!NOTE]
@@ -89,11 +89,7 @@ Four findings worth recording, each of which cost a wrong hypothesis:
    no Go plan. Only a `404` (endpoint gone) or an entry without a key falls back
    to the session cookie and the authenticated SSR dashboard, and only for the
    base account, because one browser session belongs to one workspace.
-3. **`primaryWindowId` identifies the most urgent window.** The CLI computes the
-   shortest, most pressing window (e.g. 5h session before weekly) so downstream UI
-   consumers like `rp-host` and the Pi TUI render priority pills without reimplementing
-   window precedence.
-4. **Both Claude OAuth stores answer the same endpoint.** Pi's own `anthropic`
+3. **Both Claude OAuth stores answer the same endpoint.** Pi's own `anthropic`
    entry and the Claude Code CLI store return identical windows, which is what
    makes the second source a drop-in replacement rather than a separate feature.
 
@@ -238,9 +234,8 @@ then daily, weekly, monthly), because that is the limit you hit first. A weekly
 window at 31% left is more consumed, but a 5h window at 97% is what answers "can
 I keep working right now". Ties inside the same rank go to the tightest window,
 so Antigravity's two 5h groups resolve to whichever is more consumed. The rule
-lives in `selectPrimaryWindow()` (`src/model.js`), the CLI stamps
-`primaryWindowId` into the report, and the Pi extension reads that field, so the
-terminal and the TUI cannot disagree. The full panel still lists every window,
+lives in `selectPrimaryWindow()` (`src/model.js`), which the terminal and the TUI
+both call, so they cannot disagree. The full panel still lists every window,
 so nothing is hidden.
 
 Inside Pi:
@@ -462,9 +457,6 @@ Rp suite) without external network daemons or closed-source intermediaries:
 
 * **Predictable exit status**: exits `0` if at least one configured provider
   answered successfully, or `1` if all providers failed or are unconfigured.
-* **`primaryWindowId`**: the CLI pre-calculates the most urgent quota window
-  (e.g., short 5h session window over weekly or monthly allowances) so consumer
-  pills or widgets do not have to implement provider-specific priority hierarchies.
 * **Percentages and Countdown**: `usedPercent` and `remainingPercent` report
   percentages (0..100); `resetsInSec` provides the exact integer seconds until
   reset, immune to local clock skew.
@@ -503,7 +495,6 @@ Rp suite) without external network daemons or closed-source intermediaries:
       "notConfigured": false,
       "error": null,
       "updatedAt": "2026-10-15T05:35:21.210Z",
-      "primaryWindowId": "5h",
       "windows": [
         {
           "id": "5h",

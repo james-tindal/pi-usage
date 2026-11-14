@@ -10,7 +10,7 @@ import { checkFreshness, LABEL_BY_FAMILY, loadPiCredentials, normalizeCredential
 import { loadClaudeCodeCredential } from "./auth/claude-code-auth.js";
 import { redact } from "./http.js";
 import { collectLocalStats } from "./local/pi-sessions.js";
-import { degradedResult, displayIdentity, selectPrimaryWindow } from "./model.js";
+import { degradedResult, displayIdentity } from "./model.js";
 import { backoffState, clearBackoff, isAuthFailure, isThrottled, recordBackoff, retryAfterFromError } from "./providers/backoff.js";
 import { fetchQuota as fetchClaude } from "./providers/claude.js";
 import { fetchQuota as fetchCodex } from "./providers/codex.js";
@@ -353,9 +353,6 @@ export async function collectQuota(options = {}) {
    * @param {import("./model.js").QuotaResult[]} results
    */
   const emitFamily = async (family, results) => {
-    for (const provider of results) {
-      provider.primaryWindowId = selectPrimaryWindow(provider.windows ?? [])?.id ?? null;
-    }
     byFamily[family] = results;
     familyWarnings[family] ??= [];
     if (!options.onFamily) return;
@@ -536,12 +533,6 @@ export async function collectQuota(options = {}) {
   }
 
   const providers = families.flatMap((family) => byFamily[family] ?? []);
-
-  // Stamp the primary window so the terminal, the Pi TUI and the Moshi adapter
-  // all agree on which window represents a provider, with no duplicated rules.
-  for (const provider of providers) {
-    provider.primaryWindowId = selectPrimaryWindow(provider.windows ?? [])?.id ?? null;
-  }
 
   // Local statistics are a bonus, never a reason for a provider to fail: a
   // rejected scan is reported as one warning and the report carries no numbers.

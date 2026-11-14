@@ -276,7 +276,7 @@ test("the headline window is the shortest one, not the most consumed", () => {
   assert.match(renderStatusLine([provider], ansiPalette({ color: false })), /97%/);
 });
 
-test("the CLI's stamped choice wins, so every surface agrees", () => {
+test("a stored primaryWindowId does not change which window is the headline", () => {
   const provider = providerFixture({
     primaryWindowId: "weekly",
     windows: [
@@ -284,7 +284,7 @@ test("the CLI's stamped choice wins, so every surface agrees", () => {
       windowFixture({ id: "weekly", label: "Weekly window", remainingPercent: 31 }),
     ],
   });
-  assert.equal(headlineWindow(provider)?.id, "weekly");
+  assert.equal(headlineWindow(provider)?.id, "5h");
 });
 
 test("with several windows of the same rank the tightest one wins", () => {

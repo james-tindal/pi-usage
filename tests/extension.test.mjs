@@ -1459,6 +1459,37 @@ test("the line shows used percent, not remaining", async () => {
   assert.equal(/left/.test(visible), false, "must not report remaining");
 });
 
+test("the line shows the shortest window, whatever primaryWindowId the report carries", async () => {
+  const module = await import(EXTENSION);
+  const claude = (primaryWindowId, windows) => ({
+    family: "claude",
+    label: "Claude",
+    primaryWindowId,
+    account: "fixture@example.com",
+    plan: null,
+    ok: true,
+    error: null,
+    expiresInMin: null,
+    updatedAt: "2030-01-01T00:00:00.000Z",
+    windows,
+  });
+  const weekly = { id: "weekly", label: "week", windowSeconds: 604800, usedPercent: 50, remainingPercent: 50, resetsAt: null, resetsInSec: 3600, note: null };
+  const fiveHour = { id: "5h", label: "5h", windowSeconds: 18000, usedPercent: 10, remainingPercent: 90, resetsAt: null, resetsInSec: 600, note: null };
+  const lineFor = async (provider) => {
+    const harness = makeHarness({
+      report: { generatedAt: "2030-01-01T00:00:00.000Z", sources: [], warnings: [], providers: [provider] },
+    });
+    module.default(harness.pi);
+    const usage = harness.commands.find((command) => command.name === "usage");
+    await usage.definition.handler("line", harness.ctx);
+    return plain(renderWidget(harness.widgets.at(-1)).join("\n"));
+  };
+  // The 5h window is shown even when the stored id names the weekly one.
+  assert.match(await lineFor(claude("weekly", [weekly, fiveHour])), /Claude:\S+ 10%/);
+  assert.match(await lineFor(claude(null, [weekly])), /Claude:\S+ 50%/);
+  assert.match(await lineFor(claude(null, [])), /Claude:\?/);
+});
+
 test("each provider name is painted with its own brand colour", async () => {
   const prevTerm = process.env.TERM;
   const prevNoColor = process.env.NO_COLOR;

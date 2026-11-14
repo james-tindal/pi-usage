@@ -37,7 +37,7 @@ import { publishRecords } from "../src/omarchy/publish.js";
 import { buildRecords } from "../src/omarchy/record.js";
 import { skippedFamilies } from "../src/cli/commands/omarchy.js";
 import { isKeyRelease, matchesKey, matchesPrintable } from "../src/overlay-keys.js";
-import { humanDuration, windowRank, withCountdown } from "../src/model.js";
+import { humanDuration, selectPrimaryWindow, withCountdown } from "../src/model.js";
 import { errorCaption, errorGlyph, errorKind, isRecoverableError } from "../src/providers/error-kind.js";
 import { redact } from "../src/http.js";
 import { localDayKey } from "../src/local/pi-sessions.js";
@@ -68,7 +68,6 @@ type QuotaWindow = {
 type QuotaProvider = {
   family: string;
   label: string;
-  primaryWindowId?: string | null;
   account: string;
   /** The auth.json slot: null for the base entry, "2" or "1-api" for a sibling. */
   slot?: string | null;
@@ -238,24 +237,6 @@ function usedOf(window: QuotaWindow | null): number | null {
 
 
 /**
- * The window that represents a provider: the shortest one, so the row answers
- * "can I keep working right now". Prefers the window the CLI already chose.
- */
-function headline(provider: QuotaProvider): QuotaWindow | null {
-  const chosen = provider.windows.find((window) => window.id === provider.primaryWindowId);
-  if (chosen) return chosen;
-
-  const scored = provider.windows.filter((window) => usedOf(window) !== null);
-  if (scored.length === 0) return provider.windows[0] ?? null;
-  return scored.reduce((best, window) => {
-    const bestRank = windowRank(best);
-    const rank = windowRank(window);
-    if (rank !== bestRank) return rank < bestRank ? window : best;
-    return (usedOf(window) as number) > (usedOf(best) as number) ? window : best;
-  });
-}
-
-/**
  * Compact surfaces show the first account per family, because a fourteenth
  * OpenCode Go account must not push Claude out of the footer. The full panel is
  * the one place that lists every account.
@@ -299,7 +280,7 @@ function renderLine(report: QuotaReport, theme: Theme): string {
   };
   const tokens = active.flatMap((provider) => {
     if (provider.family !== "antigravity") {
-      return [renderToken(provider, SHORT_NAME[provider.family] ?? provider.family, headline(provider))];
+      return [renderToken(provider, SHORT_NAME[provider.family] ?? provider.family, selectPrimaryWindow(provider.windows))];
     }
     return [
       renderToken(provider, "Agy", provider.windows.find((window) => window.id === "gemini-5h" || (/gemini/i.test(window.id) && isFiveHour(window)))),

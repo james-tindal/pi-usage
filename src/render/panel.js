@@ -44,8 +44,7 @@ const BOX_PADDING = 4;
  * @returns {import("../model.js").QuotaWindow | null}
  */
 export function headlineWindow(provider) {
-  const byId = (provider.windows ?? []).find((window) => window.id === provider.primaryWindowId);
-  return byId ?? selectPrimaryWindow(provider.windows ?? []);
+  return selectPrimaryWindow(provider.windows ?? []);
 }
 
 /** @param {string} kind @returns {string} */
