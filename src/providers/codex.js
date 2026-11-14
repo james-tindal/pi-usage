@@ -65,6 +65,26 @@ function windowFromRateLimit(window, fallbackId, now) {
 }
 
 /**
+ * The 5h and weekly windows carried on a Codex reply's `x-codex-*` headers.
+ *
+ * @param {Record<string, string | undefined>} headers
+ * @param {number} now
+ * @returns {import("../model.js").QuotaWindow[]}
+ */
+export function windowsFromHeaders(headers, now) {
+  const lower = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
+  /** @type {import("../model.js").QuotaWindow[]} */
+  const windows = [];
+  for (const [id, label, key] of [["5h", "5h window", "primary"], ["weekly", "Weekly window", "secondary"]]) {
+    const used = clampPercent(lower[`x-codex-${key}-used-percent`]);
+    if (used === null) continue;
+    const resets = parseReset(lower[`x-codex-${key}-reset-at`], now);
+    windows.push(buildWindow({ id, label, usedPercent: used, resetsAt: resets.resetsAt, now }));
+  }
+  return windows;
+}
+
+/**
  * @param {import("../auth/pi-auth.js").PiCredential} credential
  * @param {{ now?: number, fetchFn?: typeof fetch, timeoutMs?: number, expiresInMin?: number | null }} [options]
  * @returns {Promise<import("../model.js").QuotaResult>}

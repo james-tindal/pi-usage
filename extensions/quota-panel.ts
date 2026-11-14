@@ -40,6 +40,7 @@ import { isKeyRelease, matchesKey, matchesPrintable } from "../src/overlay-keys.
 import { withCountdown } from "../src/model.js";
 import { connectDaemon } from "../src/daemon-client.js";
 import { windowsFromHeaders } from "../src/providers/claude.js";
+import { windowsFromHeaders as codexWindowsFromHeaders } from "../src/providers/codex.js";
 
 // The in-process collector does not pass through the CLI's sticky layer, so this
 // extension applies the same last-good merge as the CLI before painting or publishing.
@@ -2757,6 +2758,16 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
     if (sourceKind === null || !daemon) return;
     const windows = windowsFromHeaders(event.headers, Date.now());
     if (windows.length > 0) daemon.usage("claude", sourceKind, windows);
+  });
+
+  // Codex replies come over WebSocket, so their usage headers arrive on the stream
+  // events, not on after_provider_response. Send the windows to the daemon as well.
+  pi.on("provider_stream_event", (event) => {
+    if (event.provider !== "openai-codex") return;
+    const headers = (event.data as { headers?: Record<string, string> } | null)?.headers;
+    if (!headers) return;
+    const windows = codexWindowsFromHeaders(headers, Date.now());
+    if (windows.length > 0) daemon?.usage("codex", "pi", windows);
   });
 
   pi.on("session_start", async (_event, ctx) => {
