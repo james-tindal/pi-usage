@@ -144,14 +144,3 @@ export function startLocalStatsWorker(options = {}, lifecycle = {}) {
 
   return { result, stop };
 }
-
-/**
- * Await one scan to completion. The caller that wants the lifecycle uses
- * {@link startLocalStatsWorker} instead.
- *
- * @param {import("./pi-sessions.js").LocalStatsOptions} [options]
- * @returns {Promise<Awaited<ReturnType<typeof import("./pi-sessions.js").collectLocalStats>>>}
- */
-export function collectLocalStatsInWorker(options = {}) {
-  return startLocalStatsWorker(options).result;
-}

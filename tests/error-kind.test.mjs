@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { errorKind, errorCaption, errorGlyph, isRecoverableError, ERROR_KINDS } from "../src/providers/error-kind.js";
+import { errorKind, errorCaption, errorGlyph, isRecoverableError } from "../src/providers/error-kind.js";
 
 test("errorKind: missing-credential messages from every provider classify as 'missing'", () => {
   assert.equal(errorKind("no claude credential in the Pi store or from the Claude Code CLI"), "missing");
@@ -56,10 +56,6 @@ test("errorKind: anything else falls back to 'unknown', never crashes on null/em
   assert.equal(errorKind(undefined), "unknown");
   assert.equal(errorKind(""), "unknown");
   assert.equal(errorKind("API shape may have changed"), "unknown");
-});
-
-test("errorKind: every category appears at least once in the public list", () => {
-  assert.deepEqual(ERROR_KINDS, ["transient", "throttle", "expired", "auth", "missing", "unknown"]);
 });
 
 test("isRecoverableError: only transient and throttle qualify", () => {

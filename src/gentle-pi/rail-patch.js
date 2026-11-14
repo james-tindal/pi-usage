@@ -282,22 +282,6 @@ export function revertRailPatch({ layoutPath }) {
 }
 
 /**
- * The validator the extension and the installer both call: report whether the rail
- * renders the part, and repair it when a gentle-pi update wiped the patch.
- *
- * @param {{ layoutPath: string }} options
- * @returns {RailPatchResult & { repaired: boolean }}
- */
-export function ensureRailPatch({ layoutPath }) {
-  const inspected = inspectRailPatch({ layoutPath });
-  if (inspected.state === "patched") {
-    return { repaired: false, ok: true, changed: false, state: "patched", detail: inspected.detail };
-  }
-  const applied = applyRailPatch({ layoutPath });
-  return { ...applied, repaired: applied.changed === true };
-}
-
-/**
  * @param {string[]} argv
  * @returns {number}
  */

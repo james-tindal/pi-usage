@@ -181,17 +181,6 @@ export function isKeyRelease(data) {
 }
 
 /**
- * Whether raw input is a kitty key repeat (the terminal auto-repeating a held
- * key). The overlay treats it as a press; see the module comment.
- *
- * @param {string} data
- * @returns {boolean}
- */
-export function isKeyRepeat(data) {
-  return parseKey(data)?.event === "repeat";
-}
-
-/**
  * Whether raw input is the named key, unmodified.
  *
  * Shift is allowed on enter, space and escape, whose shifted form is the same

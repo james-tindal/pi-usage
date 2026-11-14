@@ -16,7 +16,6 @@ import test from "node:test";
 import {
   GENTLE_PI_PART,
   applyRailPatch,
-  ensureRailPatch,
   inspectRailPatch,
   resolveGentlePiLayout,
   revertRailPatch,
@@ -26,7 +25,6 @@ const LAYOUT_RELATIVE = join("lib", "shell-sidebar-layout.ts");
 
 /** The real allowlist line, surrounded by enough context to prove nothing else moves. */
 const FIXTURE = `import { ScrollView, VStack, visibleWidth } from "@earendil-works/pi-tui";
-import { sidebarState } from "./shell-sidebar.ts";
 
 export const SIDEBAR_BREAKPOINT = 140;
 const RAIL_WIDTH = 50;
@@ -173,7 +171,6 @@ test("a missing layout file is reported and never throws", () => {
   assert.equal(applied.ok, false);
   assert.equal(applied.changed, false);
   assert.equal(revertRailPatch({ layoutPath }).ok, false);
-  assert.equal(ensureRailPatch({ layoutPath }).ok, false);
 });
 
 test("an allowlist with different keys still receives the part", () => {
@@ -213,27 +210,6 @@ test("other occurrences of the word quota are never touched", () => {
   assert.ok(after.includes('const QUOTA_HINT = "quota is not a rail key in this revision";'));
   assert.ok(after.includes('const unrelated = ["quota"];'), "a different array must not be rewritten");
   assert.equal(after.match(/"quota"/g)?.length, 2, "only the decoy array and the appended part carry the quoted key");
-});
-
-test("ensureRailPatch reports a repair only when a wipe was actually undone", () => {
-  const { layoutPath } = fixture();
-
-  const first = ensureRailPatch({ layoutPath });
-  assert.equal(first.repaired, true);
-  assert.equal(first.state, "patched");
-
-  const second = ensureRailPatch({ layoutPath });
-  assert.equal(second.repaired, false);
-  assert.equal(second.ok, true);
-
-  // Simulate a gentle-pi update replacing the file with the stock revision.
-  writeFileSync(layoutPath, FIXTURE, "utf-8");
-  assert.equal(inspectRailPatch({ layoutPath }).state, "unpatched");
-
-  const third = ensureRailPatch({ layoutPath });
-  assert.equal(third.repaired, true);
-  assert.equal(third.ok, true);
-  assert.equal(inspectRailPatch({ layoutPath }).state, "patched");
 });
 
 test("gentle-shell 4.0.0 pipeline with .filter().map() is recognized and patched cleanly", () => {

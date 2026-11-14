@@ -27,8 +27,6 @@
  * providers/backoff.js for `isAuthFailure`) qualify.
  */
 
-export const ERROR_KINDS = ["transient", "throttle", "expired", "auth", "missing", "unknown"];
-
 /** @typedef {"transient" | "throttle" | "expired" | "auth" | "missing" | "unknown"} ErrorKind */
 
 /**

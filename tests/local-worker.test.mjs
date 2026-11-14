@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { collectLocalStatsInWorker, startLocalStatsWorker } from "../src/local/worker.js";
+import { startLocalStatsWorker } from "../src/local/worker.js";
 
 /**
  * A throwaway session store: enough files that a scan is still running when the
@@ -51,14 +51,14 @@ async function waitForLock(lockPath) {
 
 test("local token statistics run through the Node worker entry point", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pi-quota-local-worker-"));
-  const result = await collectLocalStatsInWorker({
+  const result = await startLocalStatsWorker({
     roots: [],
     cachePath: join(dir, "scan.json"),
     historyDir: join(dir, "history"),
     env: {},
     now: Date.now(),
     budgetMs: 1_000,
-  });
+  }).result;
 
   assert.deepEqual(result.byFamily, {});
   assert.equal(result.scan.files, 0);

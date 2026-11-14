@@ -24,7 +24,6 @@ import test from "node:test";
 
 import {
   isKeyRelease as localIsKeyRelease,
-  isKeyRepeat as localIsKeyRepeat,
   matchesKey as localMatchesKey,
   matchesPrintable,
 } from "../src/overlay-keys.js";
@@ -216,7 +215,6 @@ function hasMatcher(module) {
   return typeof module?.matchesKey === "function"
     && typeof module.decodePrintableKey === "function"
     && typeof module.isKeyRelease === "function"
-    && typeof module.isKeyRepeat === "function"
     && typeof module.setKittyProtocolActive === "function";
 }
 
@@ -226,7 +224,6 @@ function matcherFrom(module, from) {
     matchesKey: module.matchesKey,
     decodePrintableKey: module.decodePrintableKey,
     isKeyRelease: module.isKeyRelease,
-    isKeyRepeat: module.isKeyRepeat,
     setKittyProtocolActive: module.setKittyProtocolActive,
     from,
   };
@@ -237,7 +234,7 @@ function matcherFrom(module, from) {
  * newest Pi release install, or the managed npm tree. Returns null when the
  * host is not installed, which is the CI case.
  *
- * @returns {Promise<{ matchesKey: Function, decodePrintableKey: Function, isKeyRelease: Function, isKeyRepeat: Function, setKittyProtocolActive: Function, from: string } | null>}
+ * @returns {Promise<{ matchesKey: Function, decodePrintableKey: Function, isKeyRelease: Function, setKittyProtocolActive: Function, from: string } | null>}
  */
 async function loadPiTui() {
   const candidates = [];
@@ -292,7 +289,7 @@ function piTuiPrintable(piTui, data, char) {
  * Compare both decoders over the generated table and return every
  * disagreement as a record.
  *
- * @param {{ matchesKey: Function, decodePrintableKey: Function, isKeyRelease: Function, isKeyRepeat: Function, setKittyProtocolActive: Function }} piTui
+ * @param {{ matchesKey: Function, decodePrintableKey: Function, isKeyRelease: Function, setKittyProtocolActive: Function }} piTui
  * @param {boolean} kittyActive
  * @returns {Array<{ kind: string, key: string, sequence: string, local: boolean, pi: boolean }>}
  */
@@ -324,9 +321,6 @@ function disagreements(piTui, kittyActive) {
     const localRelease = localIsKeyRelease(data);
     const piRelease = piTui.isKeyRelease(data);
     if (localRelease !== piRelease) found.push({ kind: "event", key: "release", sequence: data, local: localRelease, pi: piRelease });
-    const localRepeat = localIsKeyRepeat(data);
-    const piRepeat = piTui.isKeyRepeat(data);
-    if (localRepeat !== piRepeat) found.push({ kind: "event", key: "repeat", sequence: data, local: localRepeat, pi: piRepeat });
   }
   return found;
 }

@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { isKeyRelease, isKeyRepeat, matchesKey, matchesPrintable } from "../src/overlay-keys.js";
+import { isKeyRelease, matchesKey, matchesPrintable } from "../src/overlay-keys.js";
 
 const ESC = "\u001b";
 
@@ -147,7 +147,6 @@ test("kitty press sequences answer every named key, with and without the modifie
     for (const sequence of entry.press) {
       assert.equal(matchesKey(sequence, entry.name), true, `${JSON.stringify(sequence)} is ${entry.name}`);
       assert.equal(isKeyRelease(sequence), false);
-      assert.equal(isKeyRepeat(sequence), false);
     }
   }
 });
@@ -156,7 +155,6 @@ test("kitty release sequences are releases, and the overlay's guard drops them",
   for (const entry of NAMED_KEYS) {
     for (const sequence of entry.release) {
       assert.equal(isKeyRelease(sequence), true, `${JSON.stringify(sequence)} is a release of ${entry.name}`);
-      assert.equal(isKeyRepeat(sequence), false);
     }
   }
 });
@@ -164,7 +162,6 @@ test("kitty release sequences are releases, and the overlay's guard drops them",
 test("kitty repeats stay presses, so a held key keeps moving", () => {
   for (const entry of NAMED_KEYS) {
     for (const sequence of entry.repeat) {
-      assert.equal(isKeyRepeat(sequence), true, `${JSON.stringify(sequence)} repeats ${entry.name}`);
       assert.equal(isKeyRelease(sequence), false);
       assert.equal(matchesKey(sequence, entry.name), true, "a repeat is the same key, pressed again");
     }
@@ -265,7 +262,6 @@ test("the bare one-modifier arrow form is not an arrow", () => {
   // them, so accepting them would let a stray sequence move the cursor twice.
   for (const sequence of [`${ESC}[1A`, `${ESC}[1B`, `${ESC}[1C`, `${ESC}[1D`, `${ESC}[1H`, `${ESC}[1F`]) {
     assert.equal(isKeyRelease(sequence), false);
-    assert.equal(isKeyRepeat(sequence), false);
     for (const entry of NAMED_KEYS) {
       assert.equal(matchesKey(sequence, entry.name), false, `${JSON.stringify(sequence)} is not ${entry.name}`);
     }
@@ -291,7 +287,6 @@ test("other keys, bare modifiers and pasted text are never legend keys", () => {
   ];
   for (const sequence of unrelated) {
     assert.equal(isKeyRelease(sequence), false);
-    assert.equal(isKeyRepeat(sequence), false);
     for (const entry of NAMED_KEYS) {
       assert.equal(matchesKey(sequence, entry.name), false, `${JSON.stringify(sequence)} is not ${entry.name}`);
     }
