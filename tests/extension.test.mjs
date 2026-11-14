@@ -14,9 +14,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { mergeReportIntoCache, readCache, withCache, writeCache } from "../src/cache.js";
+import { mergeReportIntoCache } from "../src/cache.js";
 import { enabledFamilies, FAMILIES } from "../src/engine.js";
-import { writeRefreshState } from "../src/refresh.js";
 
 const EXTENSION = new URL("./extension-test-entry.mjs", import.meta.url).href;
 const RAIL_PATCH_MODULE = fileURLToPath(new URL("../src/gentle-pi/rail-patch.js", import.meta.url));
