@@ -90,13 +90,3 @@ export function ansiPalette(options = {}) {
   if (!enabled) return (_key, text) => text;
   return (key, text) => `${ANSI[key] ?? ""}${text}${ANSI.reset}`;
 }
-
-/**
- * Identity palette used when the caller already styles its own output
- * (for example the Pi TUI, which paints through its theme).
- *
- * @returns {Paint}
- */
-export function plainPalette() {
-  return (_key, text) => text;
-}

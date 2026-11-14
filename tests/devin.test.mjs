@@ -238,14 +238,14 @@ test("devin: collectQuota reads the snapshot beside auth.json and never fetches"
 
 test("devin: every surface shows the windows, and a stale read says why", async () => {
   const { renderProviderLines, renderBoxWidget } = await import("../src/render/panel.js");
-  const { plainPalette } = await import("../src/render/theme.js");
+  const { ansiPalette } = await import("../src/render/theme.js");
   const { buildRecord } = await import("../src/omarchy/record.js");
   const { renderBox } = await import("../extensions/quota-panel.ts");
   const theme = { fg: (_key, text) => text, bold: (text) => text };
 
   const { authPath } = agentDir();
   const result = { ...(await fetchQuota(credentialFor(authPath), { now: NOW, env: {} })), slot: null };
-  const lines = renderProviderLines(result, plainPalette()).join("\n");
+  const lines = renderProviderLines(result, ansiPalette({ color: false })).join("\n");
   assert.match(lines, /Daily .*100%/);
   assert.match(lines, /Weekly .*87%/);
   const record = buildRecord(result, { now: NOW })?.record;
@@ -254,7 +254,7 @@ test("devin: every surface shows the windows, and a stale read says why", async 
   assert.match(String(record?.tierLabel), /^as of \d\d:\d\d$/, "the Omarchy header says when pi-devin read the quota");
 
   const report = { providers: [result], byFamily: { devin: [result] }, generatedAt: new Date(NOW).toISOString(), warnings: [] };
-  assert.match(renderBoxWidget(report.providers, plainPalette(), 0).join("\n"), /Devin: .* 0% /, "CLI box row shows the daily window, used");
+  assert.match(renderBoxWidget(report.providers, ansiPalette({ color: false }), 0).join("\n"), /Devin: .* 0% /, "CLI box row shows the daily window, used");
   const { renderProviderLines: renderOverlayLines } = await import("../extensions/quota-panel.ts");
   const panel = renderOverlayLines(/** @type {any} */ (result), theme, undefined, false).join("\n").replace(/\u001b\[[0-9;]*m/g, "");
   assert.match(panel, /Devin \(Pi\) · as of \d\d:\d\d/, "the /usage header says when pi-devin read the quota");
@@ -265,7 +265,7 @@ test("devin: every surface shows the windows, and a stale read says why", async 
   const staleRecord = buildRecord(stale, { now: NOW })?.record;
   assert.equal(staleRecord?.usageStatusText, "Usage not visible");
   assert.match(String(staleRecord?.authHelpText), /send one Devin request/);
-  assert.match(renderProviderLines(stale, plainPalette()).join("\n"), /reset since/);
+  assert.match(renderProviderLines(stale, ansiPalette({ color: false })).join("\n"), /reset since/);
 
   const { authPath: missingAuth } = agentDir(null);
   const missing = { ...(await fetchQuota(credentialFor(missingAuth), { now: NOW, env: {} })), slot: null };

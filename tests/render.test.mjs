@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { bar, plainPalette, ringGlyph, thresholdKey } from "../src/render/theme.js";
+import { bar, ansiPalette, ringGlyph, thresholdKey } from "../src/render/theme.js";
 import {
   headlineWindow,
   renderBoxWidget,
@@ -101,7 +101,7 @@ test("the panel keeps a uniform width even when a message is long", () => {
       error: "Pi key is a valid OpenCode Zen key (70 models visible). The Go 5h/weekly/monthly windows are not exposed to Pi: missing OPENCODE_GO_WORKSPACE_ID and OPENCODE_GO_AUTH_COOKIE in ~/.shuvquota.env",
     }),
   ];
-  const lines = renderPanel(providers, plainPalette(), {
+  const lines = renderPanel(providers, ansiPalette({ color: false }), {
     generatedAt: "2030-01-01T00:00:00.000Z",
     warnings: ["one warning long enough to require wrapping inside the box as well"],
     maxWidth: 100,
@@ -122,12 +122,12 @@ test("compact and status renderers mention every provider", () => {
       windows: [windowFixture({ remainingPercent: 15, resetsInSec: 11_520 })],
     }),
   ];
-  const compact = renderCompact(providers, plainPalette()).join("\n");
+  const compact = renderCompact(providers, ansiPalette({ color: false })).join("\n");
   assert.match(compact, /Codex \(Pi\)/);
   assert.match(compact, /Claude \(Pi\)/);
   assert.match(compact, /reset in 3h 12m/);
 
-  const status = renderStatusLine(providers, plainPalette());
+  const status = renderStatusLine(providers, ansiPalette({ color: false }));
   assert.match(status, /X/);
   assert.match(status, /C/);
   assert.match(status, /15%/);
@@ -145,7 +145,7 @@ function accountFixture(slot, usedPercent) {
 }
 
 test("the panel titles one row per account of a multi-account family", () => {
-  const lines = renderPanel([accountFixture(1, 20), accountFixture(2, 60)], plainPalette(), {
+  const lines = renderPanel([accountFixture(1, 20), accountFixture(2, 60)], ansiPalette({ color: false }), {
     generatedAt: "2030-01-01T00:00:00.000Z",
   });
   const text = lines.join("\n");
@@ -155,7 +155,7 @@ test("the panel titles one row per account of a multi-account family", () => {
 });
 
 test("a lone account prints no #1: it is the family", () => {
-  const text = renderPanel([accountFixture(1, 20)], plainPalette(), { generatedAt: "2030-01-01T00:00:00.000Z" }).join("\n");
+  const text = renderPanel([accountFixture(1, 20)], ansiPalette({ color: false }), { generatedAt: "2030-01-01T00:00:00.000Z" }).join("\n");
   assert.equal(/#1/.test(text), false);
   assert.match(text, /plan plus/);
 });
@@ -167,7 +167,7 @@ test("a report cached while the base was unlabelled prints it as #1", () => {
       providerFixture({ family: "opencode-go", label: "OpenCode Go (Pi)", account: "" }),
       providerFixture({ family: "opencode-go", label: "OpenCode Go (Pi)", account: "#2" }),
     ],
-    plainPalette(),
+    ansiPalette({ color: false }),
     { generatedAt: "2030-01-01T00:00:00.000Z" },
   );
   const text = lines.join("\n");
@@ -177,12 +177,12 @@ test("a report cached while the base was unlabelled prints it as #1", () => {
 
 test("compact and status keep only the first account of a multi-account family", () => {
   const providers = [accountFixture(1, 20), accountFixture(2, 60)];
-  const compact = renderCompact(providers, plainPalette()).join("\n");
+  const compact = renderCompact(providers, ansiPalette({ color: false })).join("\n");
   assert.equal((compact.match(/OpenCode Go \(Pi\)/g) ?? []).length, 1);
   assert.match(compact, /80% left/);
   assert.equal(compact.includes("40% left"), false);
 
-  const status = renderStatusLine(providers, plainPalette());
+  const status = renderStatusLine(providers, ansiPalette({ color: false }));
   assert.equal((status.match(/G /g) ?? []).length, 1);
   assert.match(status, /80%/);
 });
@@ -190,7 +190,7 @@ test("compact and status keep only the first account of a multi-account family",
 test("transient upstream failure paints ~ + caption, not !", () => {
   const status = renderStatusLine(
     [providerFixture({ ok: false, windows: [], error: "upstream request failed: HTTP 502" })],
-    plainPalette(),
+    ansiPalette({ color: false }),
   );
   assert.match(status, /X ~ upstream temporarily unavailable/);
   assert.equal(status.includes("!"), false);
@@ -199,7 +199,7 @@ test("transient upstream failure paints ~ + caption, not !", () => {
 test("throttle paints … + rate-limited caption", () => {
   const status = renderStatusLine(
     [providerFixture({ ok: false, windows: [], error: "upstream request failed: HTTP 429" })],
-    plainPalette(),
+    ansiPalette({ color: false }),
   );
   assert.match(status, /X … rate-limited upstream/);
 });
@@ -207,7 +207,7 @@ test("throttle paints … + rate-limited caption", () => {
 test("expired token paints ! + token expired caption", () => {
   const status = renderStatusLine(
     [providerFixture({ ok: false, windows: [], error: "token expired" })],
-    plainPalette(),
+    ansiPalette({ color: false }),
   );
   assert.match(status, /X ! token expired/);
 });
@@ -215,7 +215,7 @@ test("expired token paints ! + token expired caption", () => {
 test("auth failure paints ! + credential rejected caption", () => {
   const status = renderStatusLine(
     [providerFixture({ ok: false, windows: [], error: "upstream request failed: HTTP 401" })],
-    plainPalette(),
+    ansiPalette({ color: false }),
   );
   assert.match(status, /X ! credential rejected/);
 });
@@ -223,7 +223,7 @@ test("auth failure paints ! + credential rejected caption", () => {
 test("missing credential paints · + not configured caption when the provider is configured", () => {
   const status = renderStatusLine(
     [providerFixture({ ok: false, windows: [], error: "no codex credential in the Pi store" })],
-    plainPalette(),
+    ansiPalette({ color: false }),
   );
   assert.match(status, /X · not configured/);
 });
@@ -231,7 +231,7 @@ test("missing credential paints · + not configured caption when the provider is
 test("unknown failure paints ? + unavailable caption", () => {
   const status = renderStatusLine(
     [providerFixture({ ok: false, windows: [], error: "API shape may have changed" })],
-    plainPalette(),
+    ansiPalette({ color: false }),
   );
   assert.match(status, /X \? unavailable/);
 });
@@ -242,14 +242,14 @@ test("notConfigured providers are excluded from the status line entirely", () =>
       providerFixture({ family: "claude", label: "Claude (Pi)" }),
       providerFixture({ notConfigured: true, ok: false, windows: [], error: "no codex credential in the Pi store" }),
     ],
-    plainPalette(),
+    ansiPalette({ color: false }),
   );
   assert.match(status, /C/);
   assert.equal(status.includes("X"), false);
 
   const empty = renderStatusLine(
     [providerFixture({ notConfigured: true, ok: false, windows: [], error: "no codex credential in the Pi store" })],
-    plainPalette(),
+    ansiPalette({ color: false }),
   );
   assert.equal(empty, "quota: no configured providers");
 });
@@ -257,7 +257,7 @@ test("notConfigured providers are excluded from the status line entirely", () =>
 test("a healthy provider with no remainingPercent shows ? + n/a", () => {
   const status = renderStatusLine(
     [providerFixture({ windows: [windowFixture({ remainingPercent: null })] })],
-    plainPalette(),
+    ansiPalette({ color: false }),
   );
   assert.match(status, /X \? n\/a/);
 });
@@ -273,7 +273,7 @@ test("the headline window is the shortest one, not the most consumed", () => {
   // A weekly window at 31% left is the most consumed, but the 5h is what will
   // stop you first, so the status ring must report the 5h.
   assert.equal(headlineWindow(provider)?.id, "5h");
-  assert.match(renderStatusLine([provider], plainPalette()), /97%/);
+  assert.match(renderStatusLine([provider], ansiPalette({ color: false })), /97%/);
 });
 
 test("the CLI's stamped choice wins, so every surface agrees", () => {
@@ -377,14 +377,13 @@ test("model defensive parsing: booleans, arrays, reset seconds, and phantom quot
 
 
 test("a coloured panel is cut by visible width, like a plain one", async () => {
-  const { ansiPalette } = await import("../src/render/theme.js");
   const colour = ansiPalette({ color: true });
   const providers = [
     providerFixture({ windows: [windowFixture({ label: "Weekly window", usedPercent: 18, remainingPercent: 82, resetsInSec: 5 * 86_400 })] }),
     providerFixture({ family: "mistral", label: "Mistral (Pi)", account: "#1", plan: "EDU", windows: [windowFixture({ id: "vibe", label: "Vibe monthly", usedPercent: 99, remainingPercent: 1, resetsInSec: 23 * 86_400, note: "of 127.50 EUR" })] }),
   ];
   const options = { generatedAt: "2030-01-01T00:00:00.000Z", width: 80 };
-  const plain = renderPanel(providers, plainPalette(), options);
+  const plain = renderPanel(providers, ansiPalette({ color: false }), options);
   const painted = renderPanel(providers, colour, options);
   const strip = (line) => line.replace(/\u001b\[[0-9;]*m/g, "");
   assert.deepEqual(painted.map(strip), plain, "colour changes no visible character, so nothing is cut early");

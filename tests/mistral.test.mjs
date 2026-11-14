@@ -16,7 +16,7 @@ import { collectQuota } from "../src/engine.js";
 import { jsonResponse, routedFetch } from "./helpers.mjs";
 import { buildRecords } from "../src/omarchy/record.js";
 import { renderPanel } from "../src/render/panel.js";
-import { plainPalette } from "../src/render/theme.js";
+import { ansiPalette } from "../src/render/theme.js";
 
 const NOW = Date.parse("2026-11-07T12:00:00Z");
 const KEY = "mistral-FAKE-key-0000";
@@ -238,7 +238,6 @@ test("mistral: collectQuota reports every Mistral slot in auth.json order", asyn
 
 test("mistral: the compact widgets gain a Mistral row only when a Mistral key is configured", async () => {
   const { renderBoxWidget } = await import("../src/render/panel.js");
-  const { plainPalette } = await import("../src/render/theme.js");
   const { renderBox } = await import("../extensions/quota-panel.ts");
   const theme = { fg: (_key, text) => text, bold: (text) => text };
   const directory = mkdtempSync(join(tmpdir(), "pi-quota-mistral-box-"));
@@ -252,23 +251,22 @@ test("mistral: the compact widgets gain a Mistral row only when a Mistral key is
 
   const without = await run({ "opencode-go": { type: "api_key", key: "oc-FAKE" } });
   assert.equal(without.byFamily.mistral[0].notConfigured, true, "the engine reports the family as not configured");
-  assert.doesNotMatch(renderBoxWidget(without.providers, plainPalette(), 0).join("\n"), /Mistral/, "CLI box: no permanent not-configured row");
+  assert.doesNotMatch(renderBoxWidget(without.providers, ansiPalette({ color: false }), 0).join("\n"), /Mistral/, "CLI box: no permanent not-configured row");
   assert.doesNotMatch(renderBox(without, theme, 0).join("\n"), /Mistral/, "extension box: no permanent not-configured row");
 
   const configured = await run({ mistral: { type: "api_key", key: "mistral-FAKE-box" } });
-  assert.match(renderBoxWidget(configured.providers, plainPalette(), 0).join("\n"), /Mistral:.*81%/, "the row shows the Vibe budget");
+  assert.match(renderBoxWidget(configured.providers, ansiPalette({ color: false }), 0).join("\n"), /Mistral:.*81%/, "the row shows the Vibe budget");
   assert.match(renderBox(configured, theme, 0).join("\n"), /Mistral:.*81%/);
 });
 
 test("mistral: without the usage permission every surface says why", async () => {
   const { renderProviderLines } = await import("../src/render/panel.js");
-  const { plainPalette } = await import("../src/render/theme.js");
   const { buildRecord, buildRecords } = await import("../src/omarchy/record.js");
   const forbidden = () => jsonResponse({ detail: "forbidden" }, { status: 403 });
   const { fetchFn } = routes({ budget: forbidden });
   const quiet = { ...(await fetchQuota(credential(), { now: NOW, fetchFn })), slot: null };
 
-  assert.match(renderProviderLines(quiet, plainPalette()).join("\n"), /see_org_inference_usage/, "the CLI panel prints the note");
+  assert.match(renderProviderLines(quiet, ansiPalette({ color: false })).join("\n"), /see_org_inference_usage/, "the CLI panel prints the note");
 
   const single = buildRecord(quiet, { now: NOW })?.record;
   assert.equal(single?.usageStatusText, "Usage not visible");
@@ -372,7 +370,7 @@ test("mistral: keys of one organisation answer one budget and merge into one row
   const record = buildRecords(/** @type {any} */ (report), { now: NOW }).find((entry) => entry.record.id === "pi-mistral").record;
   assert.deepEqual(record.accounts.map((account) => account.id), ["#1 · #1-api", "#2"]);
   assert.equal(record.tierLabel, "2 of 2 accounts");
-  const panel = renderPanel(results, plainPalette()).join("\n");
+  const panel = renderPanel(results, ansiPalette({ color: false })).join("\n");
   assert.match(panel, /Mistral \(Pi\) #1 · #1-api · plan EDU/, "the CLI title names both keys");
   const { renderProviderLines: extensionLines } = await import("../extensions/quota-panel.ts");
   const theme = { fg: (_key, text) => text, bold: (text) => text };
@@ -412,7 +410,7 @@ test("mistral: a fresh or spent budget does not identify an organisation, so it 
   const single = buildRecords(/** @type {any} */ ({ providers: pair, byFamily: { mistral: pair } }), { now: NOW })[0].record;
   assert.equal(single.tierLabel, "EDU · keys #1 · #1-api");
   assert.equal(single.accounts, undefined);
-  assert.match(renderPanel(pair, plainPalette()).join("\n"), /Mistral \(Pi\) #1 · #1-api · plan EDU/, "the CLI names the keys of a lone merged row too");
+  assert.match(renderPanel(pair, ansiPalette({ color: false })).join("\n"), /Mistral \(Pi\) #1 · #1-api · plan EDU/, "the CLI names the keys of a lone merged row too");
   // Three keys of one organisation: one row, every slot in order, the note names them all.
   const three = mergeSharedBudgets([row(null, 40.5), row("1-api", 40.5), row("2", 40.5, { note: "kept" })]);
   assert.equal(three.length, 1);
