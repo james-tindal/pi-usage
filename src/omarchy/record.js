@@ -389,8 +389,10 @@ function buildFamilyRecord(family, providers, options = {}) {
   const limits = [];
   /** @type {Array<{ label: string, reason: string }>} */
   const failures = [];
-  /** @type {Array<{ id: string, ok: boolean, status: string, limits: Array<{ label: string, title: string, percent: number, resetsAt: string }> }>} */
+  /** @type {Array<{ id: string, ok: boolean, status: string, limits: Array<{ label: string, title: string, percent: number, resetsAt: string }>, binding: { label: string, title: string, percent: number, resetsAt: string } | null }>} */
   const accounts = [];
+  /** The healthy account with the most room left: its window is the family's headline. */
+  let healthiest = null;
   let okCount = 0;
 
   providers.forEach((provider) => {
@@ -400,15 +402,20 @@ function buildFamilyRecord(family, providers, options = {}) {
       const window = bindingWindow(provider.windows);
       const mapped = window ? mapLimits([window], provider, `${label} · `)[0] : null;
       if (mapped) limits.push(mapped);
+      if (window && (healthiest === null || window.usedPercent < healthiest.used
+        || (window.usedPercent === healthiest.used && resetOrder(window.resetsAt) < healthiest.resetOrder))) {
+        healthiest = { used: window.usedPercent, resetOrder: resetOrder(window.resetsAt), limit: mapped };
+      }
       const accountLimits = mapLimits(provider.windows, provider);
+      const binding = window ? mapLimits([window], provider)[0] : null;
       // An account that answered without windows (Mistral without the usage
       // permission) says why instead of showing an empty row.
       const quiet = accountLimits.length === 0 && typeof provider.note === "string" ? redact(provider.note).slice(0, HELP_MAX) : "";
-      accounts.push({ id: redact(label), ok: true, status: quiet, limits: accountLimits });
+      accounts.push({ id: redact(label), ok: true, status: quiet, limits: accountLimits, binding });
       return;
     }
     failures.push({ label, reason: failureReason(provider.error) });
-    accounts.push({ id: redact(label), ok: false, status: accountStatus(provider.error), limits: [] });
+    accounts.push({ id: redact(label), ok: false, status: accountStatus(provider.error), limits: [], binding: null });
   });
 
   const failedCount = providers.length - okCount;
@@ -431,6 +438,8 @@ function buildFamilyRecord(family, providers, options = {}) {
       tierLabel: `${okCount} of ${providers.length} accounts`,
       limits: limits.length > 0 ? limits : [{ ...PLACEHOLDER_LIMIT }],
       accounts,
+      headline: healthiest ? healthiest.limit : null,
+      failedAccounts: failures.length,
       usageStatusText: status.usageStatusText,
       authHelpText: failures.length > 0 ? compactFailureList(failures) : status.authHelpText,
       hasLocalStats: false,
@@ -507,6 +516,7 @@ export function buildRecord(provider, options = {}) {
       ? describeError(provider.family, provider.error ?? "no usage windows")
       : { usageStatusText: "", authHelpText: "" };
 
+  const window = bindingWindow(provider.windows);
   const id = recordId(provider.family);
   return {
     id,
@@ -517,6 +527,7 @@ export function buildRecord(provider, options = {}) {
       ready: !failed,
       tierLabel: recordTierLabel(provider),
       limits: failed && limits.length === 0 ? [{ ...PLACEHOLDER_LIMIT }] : limits,
+      headline: window ? mapLimits([window], provider)[0] : null,
       usageStatusText: status.usageStatusText,
       authHelpText: status.authHelpText,
       hasLocalStats: false,

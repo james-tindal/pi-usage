@@ -49,6 +49,7 @@ function claudeRecord(overrides = {}) {
       { label: "5h window", title: "Session", percent: 0.42, resetsAt: at(2 * HOUR) },
       { label: "Weekly window", title: "Weekly", percent: 0.93, resetsAt: at(DAY) },
     ],
+    headline: { label: "Weekly window", title: "Weekly", percent: 0.93, resetsAt: at(DAY) },
     hasLocalStats: false,
     ...overrides,
   };
@@ -66,6 +67,8 @@ function goRecord() {
       { label: "#1 · Monthly window", title: "#1 · Monthly", percent: 1, resetsAt: at(18 * DAY) },
       { label: "#2 · Monthly window", title: "#2 · Monthly", percent: 0.9, resetsAt: at(19 * DAY) },
     ],
+    headline: { label: "#2 · Monthly window", title: "#2 · Monthly", percent: 0.9, resetsAt: at(19 * DAY) },
+    failedAccounts: 1,
     accounts: [
       {
         id: "#1",
@@ -75,6 +78,7 @@ function goRecord() {
           { label: "5h window", title: "Session", percent: 0, resetsAt: at(HOUR) },
           { label: "Monthly window", title: "Monthly", percent: 1, resetsAt: at(18 * DAY) },
         ],
+        binding: { label: "Monthly window", title: "Monthly", percent: 1, resetsAt: at(18 * DAY) },
       },
       {
         id: "#2",
@@ -85,8 +89,9 @@ function goRecord() {
           { label: "Weekly window", title: "Weekly", percent: 0.1, resetsAt: at(6 * DAY) },
           { label: "Monthly window", title: "Monthly", percent: 0.9, resetsAt: at(19 * DAY) },
         ],
+        binding: { label: "Monthly window", title: "Monthly", percent: 0.9, resetsAt: at(19 * DAY) },
       },
-      { id: "#3", ok: false, status: "Credential rejected", limits: [] },
+      { id: "#3", ok: false, status: "Credential rejected", limits: [], binding: null },
     ],
   };
 }
@@ -300,7 +305,6 @@ test("a single-account headline is its fullest window", () => {
 test("a multi-account headline is the healthy account with the most room left", () => {
   const p = Logic.displayProvider(goRecord());
   const head = plain(Logic.headline(p));
-  assert.equal(head.accountId, "#2");
   assert.equal(head.title, "#2 · Monthly");
   assert.equal(head.percent, 0.9);
   assert.equal(Logic.statusChip(p), "1 down");
@@ -316,7 +320,6 @@ test("a record written while the base was unlabelled reads it back as #1", () =>
   record.limits = record.limits.slice(1);
   const rows = plain(Logic.accountRows(Logic.displayProvider(record)));
   assert.equal(rows[0].id, "#1", "the unlabelled base reads back as #1");
-  assert.equal(plain(Logic.headline(Logic.displayProvider(record))).title, "#1 · Session", "the headline carries the slot prefix");
 });
 
 test("longestId returns the longest account id and tolerates junk", () => {
@@ -347,7 +350,7 @@ test("every account keeps every window, and a failed account keeps its status", 
 });
 
 test("an unavailable provider says why on its header", () => {
-  const p = Logic.displayProvider(claudeRecord({ ready: false, usageStatusText: "Sign-in expired", limits: [{ title: "Unavailable", percent: -1 }] }));
+  const p = Logic.displayProvider(claudeRecord({ ready: false, usageStatusText: "Sign-in expired", limits: [{ title: "Unavailable", percent: -1 }], headline: null }));
   assert.equal(Logic.headline(p), null, "the negative placeholder never becomes a headline");
   assert.equal(Logic.headerMeta(p), "Sign-in expired");
   assert.equal(Logic.statusChip(p), "Unavailable");
@@ -357,7 +360,7 @@ test("by default only the provider closest to its limit is expanded", () => {
   const providers = [
     Logic.displayProvider(goRecord()),
     Logic.displayProvider(claudeRecord()),
-    Logic.displayProvider({ id: "pi-codex", name: "Codex", ready: true, limits: [{ title: "Monthly", percent: 0.34 }] }),
+    Logic.displayProvider({ id: "pi-codex", name: "Codex", ready: true, limits: [{ title: "Monthly", percent: 0.34 }], headline: { title: "Monthly", percent: 0.34 } }),
   ];
   const defaultId = Logic.defaultExpandedId(providers);
   assert.equal(defaultId, "pi-claude");

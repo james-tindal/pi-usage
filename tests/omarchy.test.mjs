@@ -46,6 +46,7 @@ test("a healthy provider maps to a ready record with fractional used percent", (
       { label: "5h window", title: "Session", percent: 0.25, resetsAt: "2026-10-04T10:00:00.000Z" },
       { label: "Weekly window", title: "Weekly", percent: 0.405, resetsAt: "" },
     ],
+    headline: { label: "Weekly window", title: "Weekly", percent: 0.405, resetsAt: "" },
     usageStatusText: "",
     authHelpText: "",
     hasLocalStats: false,
@@ -192,6 +193,7 @@ test("a multi-account family becomes one record with one binding window per acco
     { label: "#1 · Monthly window", title: "#1 · Monthly", percent: 0.9, resetsAt: "2026-10-20T00:00:00.000Z" },
     { label: "#2 · Weekly window", title: "#2 · Weekly", percent: 0.05, resetsAt: "2026-10-05T10:00:00.000Z" },
   ]);
+  assert.deepEqual(record.headline, { label: "#2 · Weekly window", title: "#2 · Weekly", percent: 0.05, resetsAt: "2026-10-05T10:00:00.000Z" }, "the healthiest account's binding window is the headline");
 });
 
 test("a report cached while the base was unlabelled reads it back as #1", () => {
@@ -309,14 +311,17 @@ test("a multi-account record lists every window of every account, failed ones wi
         { label: "Weekly window", title: "Weekly", percent: 0.1, resetsAt: "2026-10-10T00:00:00.000Z" },
         { label: "Monthly window", title: "Monthly", percent: 0.9, resetsAt: "" },
       ],
+      binding: { label: "Monthly window", title: "Monthly", percent: 0.9, resetsAt: "" },
     },
-    { id: "#2", ok: false, status: "Key rejected", limits: [] },
-    { id: "#3", ok: false, status: "No Go plan", limits: [] },
+    { id: "#2", ok: false, status: "Key rejected", limits: [], binding: null },
+    { id: "#3", ok: false, status: "No Go plan", limits: [], binding: null },
   ]);
   // The flattened limits Omarchy's built-in panel reads are unchanged.
   assert.deepEqual(record.limits, [
     { label: "#1 · Monthly window", title: "#1 · Monthly", percent: 0.9, resetsAt: "" },
   ]);
+  assert.deepEqual(record.headline, { label: "#1 · Monthly window", title: "#1 · Monthly", percent: 0.9, resetsAt: "" });
+  assert.equal(record.failedAccounts, 2);
 });
 
 test("account labels come from the slot, never from a Claude or Codex identity", () => {
@@ -347,6 +352,7 @@ test("account labels come from the slot, never from a Claude or Codex identity",
 test("a single-account record carries no accounts list", () => {
   const { record } = buildRecord(provider(), { now: NOW });
   assert.equal("accounts" in record, false);
+  assert.deepEqual(record.headline, { label: "Weekly window", title: "Weekly", percent: 0.405, resetsAt: "" }, "a single account's headline is its fullest window");
   const [built] = buildRecords(/** @type {any} */ ({ providers: [provider({ family: "codex", label: "Codex (Pi)" })] }), { now: NOW });
   assert.equal("accounts" in built.record, false);
 });

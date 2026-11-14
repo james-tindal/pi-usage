@@ -32,38 +32,11 @@ function numberValue(value) {
 
 // ------------------------------------------------------------------ windows
 
-// Claude spells its windows out ("Session (5-hour)"), Codex abbreviates them
-// ("5h window", "30m window"). Both have to land on the same record.
-function windowIsLong(text) {
-  return text.indexOf("week") >= 0 || text.indexOf("7-day") >= 0 || text.indexOf("seven") >= 0
-    || text.indexOf("month") >= 0 || text.indexOf("30-day") >= 0
-}
-
-function windowSpanMs(label) {
-  var text = String(label || "").toLowerCase()
-  if (text.indexOf("month") >= 0 || text.indexOf("30-day") >= 0) return 30 * 24 * 3600 * 1000
-  if (windowIsLong(text)) return 7 * 24 * 3600 * 1000
-  var hours = text.match(/(\d+)\s*-?\s*h(?:our)?\b/)
-  if (hours) return Number(hours[1]) * 3600 * 1000
-  var minutes = text.match(/(\d+)\s*-?\s*m(?:in(?:ute)?s?)?\b/)
-  if (minutes) return Number(minutes[1]) * 60 * 1000
-  return 0
-}
-
-function windowTitle(label) {
-  var text = String(label || "").toLowerCase()
-  if (text.indexOf("month") >= 0) return "Monthly"
-  if (windowIsLong(text)) return "Weekly"
-  if (text.indexOf("session") >= 0 || windowSpanMs(label) > 0) return "Session"
-  var plain = String(label || "").replace(/\s*\(.*\)\s*/, "").trim()
-  return plain === "" ? "Limit" : plain
-}
-
 // A collector that already knows which window a limit belongs to says so in
 // `title`, and that beats reading it back out of the label.
 function limitWindow(label, percent, resetAt, title) {
   return {
-    title: String(title || "") !== "" ? String(title) : windowTitle(label),
+    title: String(title || label || ""),
     percent: Number(percent),
     resetAt: String(resetAt || "")
   }
@@ -89,18 +62,6 @@ function resetOrder(w) {
   if (!w || w.resetAt === "") return Infinity
   var ms = new Date(w.resetAt).getTime()
   return isFinite(ms) ? ms : Infinity
-}
-
-// The window that decides how much room is left: the fullest one, and on a
-// tie the one that resets first.
-function bindingWindow(windows) {
-  var best = null
-  for (var i = 0; i < (windows || []).length; i++) {
-    var w = windows[i]
-    if (!best || w.percent > best.percent
-        || (w.percent === best.percent && resetOrder(w) < resetOrder(best))) best = w
-  }
-  return best
 }
 
 // The short words /usage uses for an account's windows.
@@ -159,57 +120,24 @@ function accountRows(p) {
   var rows = []
   for (var i = 0; i < list.length; i++) {
     var entry = list[i] || {}
-    var windows = limitWindows(entry.limits)
     var id = entry.id == null ? "" : String(entry.id)
     if (id === "") id = "#1"
     rows.push({
       id: id,
       ok: entry.ok === true,
       status: String(entry.status || ""),
-      windows: windows,
-      binding: bindingWindow(windows)
+      windows: limitWindows(entry.limits),
+      binding: limitWindows(entry.binding ? [entry.binding] : [])[0] || null
     })
   }
   return rows
 }
 
-function failedAccountCount(p) {
-  var rows = accountRows(p)
-  var failed = 0
-  for (var i = 0; i < rows.length; i++) if (!rows[i].ok) failed++
-  return failed
-}
-
-// What the section header and the bar alarm read.
-//
-// A single account is bound by its fullest window. Several accounts of one
-// family are used one after another (pi rotates to the next slot when one is
-// exhausted), so what stops the next prompt is the account with the most
-// room left: the healthy account whose own fullest window is the emptiest.
-// /usage's panel lists every account instead of collapsing the family, so
-// this headline is the bar's own summary of those rows.
+// The window the record names as the headline: the healthiest account's, or a
+// single account's fullest. The record decides it; this only reads it.
 function headline(p) {
   if (!p) return null
-  var rows = accountRows(p)
-  if (rows.length > 0) {
-    var best = null
-    for (var i = 0; i < rows.length; i++) {
-      var row = rows[i]
-      if (!row.ok || !row.binding) continue
-      if (!best || row.binding.percent < best.binding.percent
-          || (row.binding.percent === best.binding.percent && resetOrder(row.binding) < resetOrder(best.binding)))
-        best = row
-    }
-    if (best) return {
-      title: (best.id === "" ? "" : best.id + " · ") + best.binding.title,
-      percent: best.binding.percent,
-      resetAt: best.binding.resetAt,
-      accountId: best.id
-    }
-    // Every account failed: fall through to the flattened limits, which then
-    // only hold the placeholder and yield nothing.
-  }
-  return bindingWindow(limitWindows(p.limits))
+  return limitWindows(p.headline ? [p.headline] : [])[0] || null
 }
 
 function urgency(p) {
@@ -301,6 +229,8 @@ function displayProvider(record) {
     authHelpText: String(record.authHelpText || ""),
     limits: isList(record.limits) ? record.limits : [],
     accounts: isList(record.accounts) ? record.accounts : [],
+    headline: record.headline || null,
+    failedAccounts: numberValue(record.failedAccounts),
     tierLabel: String(record.tierLabel || ""),
     balance: balanceValue(record.balance),
     todayPrompts: numberValue(record.todayPrompts),
@@ -427,7 +357,7 @@ function headerMeta(p) {
 function statusChip(p) {
   if (!p) return ""
   if (!p.ready) return p.usageStatusText !== "" ? "Unavailable" : ""
-  var failed = failedAccountCount(p)
+  var failed = p.failedAccounts
   if (failed > 0) return failed + " down"
   return ""
 }
