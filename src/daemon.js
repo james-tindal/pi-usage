@@ -141,6 +141,9 @@ export async function startDaemon(options = {}) {
         client.families = new Set(message.families);
         dispatch();
         return;
+      case "usage":
+        applyUsage(message);
+        return;
       case "renewed":
         settleRenewal(message.provider, true, "renewed");
         return;
@@ -150,6 +153,35 @@ export async function startDaemon(options = {}) {
       default:
         throw new Error(`unknown message type ${message.type}`);
     }
+  }
+
+  /**
+   * A Pi window read this family's windows from a provider reply. Put them on the
+   * matching account, broadcast at once, and restart that family's clock so the API
+   * fetch waits until the updates stop.
+   *
+   * @param {{ family: string, sourceKind: string, windows: any[] }} update
+   */
+  function applyUsage({ family, sourceKind, windows }) {
+    const providers = report?.byFamily?.[family] ?? [];
+    const target = providers.find((provider) => provider.sourceKind === sourceKind);
+    if (!target) {
+      log(logPath, `usage for ${family}/${sourceKind} matched no account; dropped`);
+      return;
+    }
+    const now = Date.now();
+    const updatedAt = new Date(now).toISOString();
+    report = {
+      ...report,
+      byFamily: {
+        ...report.byFamily,
+        [family]: providers.map((provider) => (provider === target ? { ...provider, windows, updatedAt } : provider)),
+      },
+    };
+    fetchedAtMs[family] = now;
+    writeRefreshState({ fetchedAtMs }, { statePath });
+    writeCache(report, { path: cachePath, key: cacheKey, fetchedAtMs, freshFamilies: [family] });
+    broadcast({ type: "report", report, fetchedAtMs });
   }
 
   /** Families due now: stale by their clocks, and declared by at least one window. */

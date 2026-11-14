@@ -39,6 +39,7 @@ import { skippedFamilies } from "../src/cli/commands/omarchy.js";
 import { isKeyRelease, matchesKey, matchesPrintable } from "../src/overlay-keys.js";
 import { withCountdown } from "../src/model.js";
 import { connectDaemon } from "../src/daemon-client.js";
+import { windowsFromHeaders } from "../src/providers/claude.js";
 
 // The in-process collector does not pass through the CLI's sticky layer, so this
 // extension applies the same last-good merge as the CLI before painting or publishing.
@@ -2747,6 +2748,16 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
       ctx.ui.notify(`quota daemon: ${(error as Error).message}`, "error");
     }
   }
+
+  // Claude replies carry the 5h and weekly usage in their headers. Send them to the
+  // daemon, which puts them on the matching account and broadcasts them.
+  pi.on("after_provider_response", (event, ctx) => {
+    const provider = ctx.model?.provider;
+    const sourceKind = provider === "claude-bridge" ? "claude-code" : provider === "anthropic" ? "pi" : null;
+    if (sourceKind === null || !daemon) return;
+    const windows = windowsFromHeaders(event.headers, Date.now());
+    if (windows.length > 0) daemon.usage("claude", sourceKind, windows);
+  });
 
   pi.on("session_start", async (_event, ctx) => {
     // SAFETY: Pi's session context implements UiContext when hasUI is true.

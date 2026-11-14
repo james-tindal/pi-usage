@@ -165,6 +165,7 @@ function createClient(socket, handlers) {
   return {
     hello: (families) => send({ type: "hello", families }),
     declare: (families) => send({ type: "families", families }),
+    usage: (family, sourceKind, windows) => send({ type: "usage", family, sourceKind, windows }),
     close: () => socket.end(),
   };
 }
