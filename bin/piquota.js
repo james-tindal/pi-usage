@@ -180,11 +180,6 @@ async function main() {
   if (command === "omarchy") {
     const load = async ({ onFamily } = {}) => {
       const everyFamily = enabledFamilies({ env: process.env });
-      const publishFamily = onFamily
-        ? async (family, fragment) => {
-          if (fragment.providers.some((provider) => provider.ok)) onFamily(family, fragment);
-        }
-        : undefined;
       const loadFresh = () =>
         collectQuota({
           env: claudeEnvForPiLogin(process.env),
@@ -193,7 +188,7 @@ async function main() {
           refresh,
           force: args.force,
           localStats: LOCAL_STATS,
-          onFamily: publishFamily,
+          onFamily,
         });
       const fresh = args.noCache
         ? await loadFresh()
