@@ -3273,3 +3273,58 @@ test("a renewal is refused when Pi returns an API key instead of an OAuth login"
 
   await assert.rejects(handlers.onRenew("anthropic"), /no OAuth token for anthropic/);
 });
+
+test("a headless window connects on its first Claude reply and pushes the windows", async () => {
+  const module = await import(EXTENSION);
+  const connects = [];
+  const pushed = [];
+  const harness = makeHarness({
+    connectDaemon: async () => {
+      connects.push(true);
+      return {
+        hello() {},
+        declare() {},
+        usage: (family, sourceKind, windows) => pushed.push({ family, sourceKind, windows }),
+        close() {},
+      };
+    },
+  });
+  harness.ctx.hasUI = false;
+  module.default(harness.pi);
+  await harness.handlers.get("session_start")({}, harness.ctx);
+  await harness.handlers.get("after_provider_response")(
+    { headers: { "anthropic-ratelimit-unified-5h-utilization": "0.27", "anthropic-ratelimit-unified-5h-reset": "1794633000" } },
+    { ...harness.ctx, model: { provider: "anthropic" } },
+  );
+  assert.equal(connects.length, 1);
+  assert.deepEqual(pushed.map((update) => [update.family, update.sourceKind, update.windows.map((window) => window.id)]), [["claude", "pi", ["5h"]]]);
+});
+
+test("a headless window connects on its first Codex stream event and pushes the windows", async () => {
+  const module = await import(EXTENSION);
+  const connects = [];
+  const pushed = [];
+  const harness = makeHarness({
+    connectDaemon: async () => {
+      connects.push(true);
+      return {
+        hello() {},
+        declare() {},
+        usage: (family, sourceKind, windows) => pushed.push({ family, sourceKind, windows }),
+        close() {},
+      };
+    },
+  });
+  harness.ctx.hasUI = false;
+  module.default(harness.pi);
+  await harness.handlers.get("session_start")({}, harness.ctx);
+  await harness.handlers.get("provider_stream_event")(
+    {
+      provider: "openai-codex",
+      data: { headers: { "X-Codex-Primary-Used-Percent": "0", "X-Codex-Primary-Reset-At": "1794640477" } },
+    },
+    harness.ctx,
+  );
+  assert.equal(connects.length, 1);
+  assert.deepEqual(pushed.map((update) => [update.family, update.sourceKind, update.windows.map((window) => window.id)]), [["codex", "pi", ["5h"]]]);
+});

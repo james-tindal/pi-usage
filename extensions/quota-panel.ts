@@ -2182,6 +2182,7 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
   const fetching = new Set<string>();
   /** The connection to the quota daemon, while a surface or the overlay needs it. */
   let daemon: Awaited<ReturnType<typeof connectDaemon>> | null = null;
+  let daemonConnecting: Promise<NonNullable<typeof daemon>> | null = null;
   /** Set when the window reconnects after a drop; cleared by the next report. A second drop before a report gives up. */
   let retryingDaemon = false;
   /** The Pi context the daemon's renewal requests run under. */
@@ -2603,22 +2604,38 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
 
   // Claude replies carry the 5h and weekly usage in their headers. Send them to the
   // daemon, which puts them on the matching account and broadcasts them.
-  pi.on("after_provider_response", (event, ctx) => {
+  /**
+   * Send a provider's windows to the daemon. A window without UI (print, JSON, or a
+   * subagent) has no /usage surface, so it connects on its first push. A window with
+   * UI pushes only while a surface holds the connection.
+   */
+  async function pushUsage(ctx: UiContext, family: string, sourceKind: string, windows: unknown[]): Promise<void> {
+    if (!daemon && ctx.hasUI) return;
+    if (!daemon) {
+      daemonConnecting ??= connectToDaemon(ctx).finally(() => {
+        daemonConnecting = null;
+      });
+      await daemonConnecting;
+    }
+    daemon?.usage(family, sourceKind, windows);
+  }
+
+  pi.on("after_provider_response", async (event, ctx) => {
     const provider = ctx.model?.provider;
     const sourceKind = provider === "claude-bridge" ? "claude-code" : provider === "anthropic" ? "pi" : null;
-    if (sourceKind === null || !daemon) return;
+    if (sourceKind === null) return;
     const windows = windowsFromHeaders(event.headers, Date.now());
-    if (windows.length > 0) daemon.usage("claude", sourceKind, windows);
+    if (windows.length > 0) await pushUsage(ctx as unknown as UiContext, "claude", sourceKind, windows);
   });
 
   // Codex replies come over WebSocket, so their usage headers arrive on the stream
   // events, not on after_provider_response. Send the windows to the daemon as well.
-  pi.on("provider_stream_event", (event) => {
+  pi.on("provider_stream_event", async (event, ctx) => {
     if (event.provider !== "openai-codex") return;
     const headers = (event.data as { headers?: Record<string, string> } | null)?.headers;
     if (!headers) return;
     const windows = codexWindowsFromHeaders(headers, Date.now());
-    if (windows.length > 0) daemon?.usage("codex", "pi", windows);
+    if (windows.length > 0) await pushUsage(ctx as unknown as UiContext, "codex", "pi", windows);
   });
 
   pi.on("session_start", async (_event, ctx) => {
