@@ -662,8 +662,33 @@ is a collapsible section of one scrolling panel.
   `On` or `Off`, where `Off` never runs them), so keeping both never doubles the
   work.
 
-Install it by linking it into Omarchy's plugin directory; the link points into
-the pi package when there is one, so `pi update` updates the plugin too:
+There are two install paths for the same plugin id; choose one.
+
+The GitHub path is a real git clone managed by Omarchy:
+
+```bash
+omarchy plugin add https://github.com/cad0p/pi-usage --enable
+omarchy bar put cad0p.pi-usage --after omarchy.agents  # optional: right next to the built-in Agents icon
+omarchy plugin disable omarchy.agents                  # optional: drop the built-in widget
+```
+
+Update it with `omarchy plugin update cad0p.pi-usage`: Omarchy shows the diff,
+asks before fast-forwarding, and rolls the update back if validation fails. The
+clone needs no npm install, but refreshes need `node` on `PATH` because the plugin
+runs the clone's `bin/piquota.js` when there is no `piquota-omarchy.service`.
+This path installs only the bar plugin. The Pi extension that publishes the
+`pi-*.json` records while you work is still installed separately:
+
+```bash
+pi install npm:@cad0p/pi-usage
+```
+
+Add `./install.sh --no-extension --omarchy-timer` too when the records should
+refresh while Pi is closed.
+
+The alternative is linking the plugin into Omarchy's plugin directory; the link
+points into the pi package when there is one, so `pi update` updates the plugin
+too:
 
 ```bash
 ./install.sh --omarchy-plugin                          # symlink ~/.config/omarchy/plugins/cad0p.pi-usage (idempotent)
@@ -672,14 +697,19 @@ omarchy bar put cad0p.pi-usage --after omarchy.agents  # or: right next to the b
 omarchy plugin disable omarchy.agents                  # optional: drop the built-in widget
 ```
 
+Do not install both: they use the same plugin id, so `omarchy plugin add` refuses
+while the symlink exists. To switch from the linked install to the git-managed
+one, first remove the link with `omarchy plugin remove cad0p.pi-usage`, then run
+the `omarchy plugin add` command above.
+
 Without the installer, the link is
 `ln -s ~/.pi/agent/npm/node_modules/@cad0p/pi-usage/omarchy/cad0p.pi-usage ~/.config/omarchy/plugins/cad0p.pi-usage`
 followed by `omarchy-shell shell rescanPlugins`. To hide providers, pass the whole
 object, as with the built-in:
 `omarchy bar set cad0p.pi-usage providers '{"fireworks":{"enabled":false}}' --json`.
-Remove it with `omarchy plugin disable cad0p.pi-usage` and
-`rm ~/.config/omarchy/plugins/cad0p.pi-usage` (`./install.sh --uninstall` removes
-the link too); `omarchy plugin enable omarchy.agents` brings the built-in back.
+Remove either install with `omarchy plugin remove cad0p.pi-usage`
+(`./install.sh --uninstall` removes the linked form too);
+`omarchy plugin enable omarchy.agents` brings the built-in back.
 
 IPC: `omarchy-shell cad0p.pi-usage <open|close|toggle|refresh>`, plus
 `expand <id>` / `collapse <id>` (e.g. `expand pi-opencode-go`).
@@ -854,6 +884,7 @@ src/cli/commands/stats.js      `piquota stats` and `--rebuild-totals`
 src/exec.js                    the one place that spawns gh CLI binary
 src/http.js                    fetch wrapper: timeouts, JSON, redaction
 contrib/systemd/               user service and timer behind `install.sh --omarchy-timer`
+manifest.json                  root Omarchy plugin manifest for the git-managed install
 omarchy/cad0p.pi-usage/        the AI Usage Omarchy bar plugin (QML; UsageLogic.js is its pure logic)
 tests/omarchy-harness/         offscreen renderer for the plugin, fixtures included
 bin/piquota.js                 the only CLI
@@ -879,7 +910,7 @@ extensions/quota-panel.ts      Pi TUI line and /usage
 ## Tests
 
 ```bash
-node --test tests/*.test.mjs     # 510 tests, fake tokens only, no network
+node --test tests/*.test.mjs     # 513 tests, fake tokens only, no network
 ```
 
 Modules covered: `auth.json` parsing and de-duplication, the Claude Code store

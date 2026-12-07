@@ -16,14 +16,16 @@ runs them, `Auto` only while the built-in Agents widget is off the bar — the
 `retryAdvised` retry included.
 
 Part of [`@cad0p/pi-usage`](../../README.md#the-ai-usage-bar-plugin), which
-documents installation, keys, settings and IPC. Install with
-`./install.sh --omarchy-plugin`, then `omarchy plugin enable cad0p.pi-usage`.
+documents installation, keys, settings and IPC. Install either with
+`omarchy plugin add https://github.com/cad0p/pi-usage --enable` (git-managed)
+or with `./install.sh --omarchy-plugin` followed by
+`omarchy plugin enable cad0p.pi-usage` (the npm-package symlink).
 
 The installer links the plugin directory; Omarchy loads that symlink, but
 `omarchy plugin validate` rejects symlinked plugin folders. Validate the real
 package path instead, for example
-`omarchy plugin validate ~/.pi/agent/npm/node_modules/@cad0p/pi-usage/omarchy/cad0p.pi-usage`,
-or validate the directory in a source checkout—not the
+`omarchy plugin validate ~/.pi/agent/npm/node_modules/@cad0p/pi-usage/omarchy/cad0p.pi-usage`;
+in a source checkout, validate either the repository root or this subdirectory—never the
 `~/.config/omarchy/plugins/cad0p.pi-usage` link.
 
 | File | Role |

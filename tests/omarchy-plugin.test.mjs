@@ -9,7 +9,8 @@
  */
 
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -104,6 +105,34 @@ test("the plugin manifest declares a loadable bar widget with complete settings"
     assert.ok(field.key in manifest.barWidget.defaults, `setting ${field.key} has a default`);
     assert.deepEqual(manifest.barWidget.defaults[field.key], field.defaultValue, `setting ${field.key} agrees with its schema default`);
   }
+});
+
+test("the repository root manifest is the plugin manifest with repository-relative entry points", () => {
+  const nested = JSON.parse(readFileSync(join(PLUGIN, "manifest.json"), "utf-8"));
+  const expected = plain(nested);
+  for (const [kind, path] of Object.entries(expected.entryPoints)) {
+    expected.entryPoints[kind] = "omarchy/cad0p.pi-usage/" + path;
+  }
+  const rootManifest = JSON.parse(readFileSync(join(ROOT, "manifest.json"), "utf-8"));
+  assert.deepEqual(rootManifest, expected);
+});
+
+test("every root entry point is a safe relative file in the repository", () => {
+  const rootManifest = JSON.parse(readFileSync(join(ROOT, "manifest.json"), "utf-8"));
+  for (const [kind, path] of Object.entries(rootManifest.entryPoints)) {
+    assert.equal(typeof path, "string", kind + " is a string");
+    assert.notEqual(path.charAt(0), "/", kind + " is relative");
+    assert.equal(path.includes(".."), false, kind + " never leaves the repository");
+    assert.equal(path.includes("\\"), false, kind + " uses forward slashes");
+    assert.doesNotMatch(path, /[\x00-\x1f]/, kind + " has no control characters");
+    assert.ok(statSync(join(ROOT, path)).isFile(), kind + " exists as a file: " + path);
+  }
+});
+
+test("the repository tracks no symlinks", () => {
+  const listing = execFileSync("git", ["ls-files", "-s"], { cwd: ROOT, encoding: "utf-8" });
+  const symlinks = listing.split("\n").filter((line) => line.startsWith("120000 "));
+  assert.deepEqual(symlinks, [], symlinks.join("\n"));
 });
 
 test("every QML file imports only modules the shell provides and every Logic call exists", () => {
