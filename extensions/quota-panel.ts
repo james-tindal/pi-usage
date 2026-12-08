@@ -260,7 +260,7 @@ function firstPerFamily(providers: QuotaProvider[]): QuotaProvider[] {
 function renderLine(report: QuotaReport, theme: Theme): string {
   // Only display providers that are configured in Pi.
   // A provider that is simply not configured does not belong in the editor line.
-  const active = firstPerFamily(report.providers.filter((provider) => provider.notConfigured !== true));
+  const active = firstPerFamily(report.providers.filter((provider) => provider.notConfigured !== true && provider.note !== "subscription-unavailable"));
   if (active.length === 0) return theme.fg("dim", "quota: no providers configured in Pi");
 
   const renderToken = (provider: QuotaProvider, label: string, window: QuotaWindow | null, color = BRAND[provider.family] ?? "#8B949E"): string => {
@@ -372,7 +372,7 @@ function oneUnit(seconds: number, bareHours: boolean): string {
  *   Claude 1/5h:36 30m/w:51   Codex 4/5h:49 2d/w:☠️
  */
 function renderFooter(report: QuotaReport, theme: Theme, thresholds: ColorThresholds): string {
-  const active = firstPerFamily(report.providers.filter((provider) => provider.notConfigured !== true));
+  const active = firstPerFamily(report.providers.filter((provider) => provider.notConfigured !== true && provider.note !== "subscription-unavailable"));
   if (active.length === 0) return theme.fg("dim", "quota: no providers configured in Pi");
 
   const groups = active.flatMap((provider) => {
@@ -2609,15 +2609,15 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
    * subagent) has no /usage surface, so it connects on its first push. A window with
    * UI pushes only while a surface holds the connection.
    */
-  async function pushUsage(ctx: UiContext, family: string, sourceKind: string, windows: unknown[]): Promise<void> {
-    if (!daemon && ctx.hasUI) return;
+  async function pushUsage(ctx: UiContext, family: string, sourceKind: string, windows: unknown[], status?: string): Promise<void> {
+    if (!daemon && ctx.hasUI && status !== "unavailable") return;
     if (!daemon) {
       daemonConnecting ??= connectToDaemon(ctx).finally(() => {
         daemonConnecting = null;
       });
       await daemonConnecting;
     }
-    daemon?.usage(family, sourceKind, windows);
+    daemon?.usage(family, sourceKind, windows, status);
   }
 
   pi.on("after_provider_response", async (event, ctx) => {
@@ -2631,6 +2631,10 @@ export default function quotaPanelExtension(pi: ExtensionAPI, dependencies: Exte
   // Codex replies come over WebSocket, so their usage headers arrive on the stream
   // events, not on after_provider_response. Send the windows to the daemon as well.
   pi.on("provider_stream_event", async (event, ctx) => {
+    const subscription = event.data as { type?: string; status?: string } | null;
+    if (event.provider === "claude-bridge" && subscription?.type === "claude.subscription" && subscription.status === "unavailable") {
+      await pushUsage(ctx as unknown as UiContext, "claude", "claude-code", [], "unavailable");
+    }
     if (event.provider !== "openai-codex") return;
     const headers = (event.data as { headers?: Record<string, string> } | null)?.headers;
     if (!headers) return;

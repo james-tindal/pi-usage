@@ -192,6 +192,18 @@ export async function fetchQuota(credential, options = {}) {
   });
 
   if (!response.ok) {
+    if (response.status === 403
+      && (credential.planType === "pro" || credential.planType === "max")
+      && response.authMessage === "OAuth authentication is currently not allowed for this organization.") {
+      return {
+        ...degradedResult({
+          ...base,
+          plan: credential.planType,
+          error: "Claude subscription unavailable; pay or renew at https://claude.ai/settings/billing, or use an Anthropic API key",
+        }),
+        note: "subscription-unavailable",
+      };
+    }
     const error = response.authError
       ? fromClaudeCode
         ? "Claude Code token expired or rejected; run `claude` once to refresh it"

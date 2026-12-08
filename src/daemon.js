@@ -168,9 +168,9 @@ export async function startDaemon(options = {}) {
    * matching account, broadcast at once, and restart that family's clock so the API
    * fetch waits until the updates stop.
    *
-   * @param {{ family: string, sourceKind: string, windows: any[] }} update
+   * @param {{ family: string, sourceKind: string, windows: any[], status?: string }} update
    */
-  function applyUsage({ family, sourceKind, windows }) {
+  function applyUsage({ family, sourceKind, windows, status }) {
     const providers = report?.byFamily?.[family] ?? [];
     const target = providers.find((provider) => provider.sourceKind === sourceKind);
     if (!target) {
@@ -179,13 +179,11 @@ export async function startDaemon(options = {}) {
     }
     const now = Date.now();
     const updatedAt = new Date(now).toISOString();
-    report = {
-      ...report,
-      byFamily: {
-        ...report.byFamily,
-        [family]: providers.map((provider) => (provider === target ? { ...provider, windows, updatedAt } : provider)),
-      },
+    const byFamily = {
+      ...report.byFamily,
+      [family]: providers.map((provider) => (provider === target ? { ...provider, windows, note: status === "unavailable" ? "subscription-unavailable" : windows.length > 0 && provider.note === "subscription-unavailable" ? null : provider.note, updatedAt } : provider)),
     };
+    report = { ...report, byFamily, providers: Object.values(byFamily).flat() };
     fetchedAtMs[family] = now;
     writeRefreshState({ fetchedAtMs }, { statePath });
     writeCache(report, { path: cachePath, key: cacheKey, fetchedAtMs, freshFamilies: [family] });
@@ -309,7 +307,9 @@ export async function startDaemon(options = {}) {
   function acceptResult(family, { fragment, failure, claudeSource }) {
     // A failed fetch never replaces windows we already hold. Throwing leaves the
     // family's clock alone, so the next tick retries it and startFetch logs it.
-    if (failure && report.byFamily?.[family]?.length > 0) {
+    const subscriptionUnavailable = family === "claude"
+      && fragment.byFamily?.claude?.some((provider) => provider.note === "subscription-unavailable");
+    if (failure && !subscriptionUnavailable && report.byFamily?.[family]?.length > 0) {
       throw new Error(`${family} fetch failed, keeping last known values: ${failure}`);
     }
     report = mergeReportIntoCache(report, fragment);
