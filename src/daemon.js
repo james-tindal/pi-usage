@@ -136,7 +136,7 @@ export async function startDaemon(options = {}) {
     switch (message.type) {
       case "hello":
         client.families = new Set(message.families);
-        send(client, { type: "report", report, fetchedAtMs });
+        if (report) send(client, { type: "report", report, fetchedAtMs });
         dispatch();
         return;
       case "families":
@@ -309,16 +309,16 @@ export async function startDaemon(options = {}) {
     // family's clock alone, so the next tick retries it and startFetch logs it.
     const subscriptionUnavailable = family === "claude"
       && fragment.byFamily?.claude?.some((provider) => provider.note === "subscription-unavailable");
-    if (failure && !subscriptionUnavailable && report.byFamily?.[family]?.length > 0) {
+    if (failure && !subscriptionUnavailable && report?.byFamily?.[family]?.length > 0) {
       throw new Error(`${family} fetch failed, keeping last known values: ${failure}`);
     }
     report = mergeReportIntoCache(report, fragment);
-    fetchedAtMs[family] = Date.now();
+    if (!failure || subscriptionUnavailable) fetchedAtMs[family] = Date.now();
     if (family === "claude" && claudeSource !== undefined) {
       cacheKey = `claude-source:${claudeSource}`;
     }
     writeRefreshState({ fetchedAtMs }, { statePath });
-    writeCache(report, { path: cachePath, key: cacheKey, fetchedAtMs, freshFamilies: [family] });
+    writeCache(report, { path: cachePath, key: cacheKey, fetchedAtMs, freshFamilies: failure && !subscriptionUnavailable ? [] : [family] });
     broadcast({ type: "report", report, fetchedAtMs });
   }
 

@@ -113,6 +113,76 @@ test("the daemon fetches a due family itself, writes it to usage.json and broadc
   }
 });
 
+test("a cold start waits for the first report before sending one", async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const options = tempOptions({ collectFamily: async (family) => {
+    await gate;
+    return fragmentFor(family);
+  } });
+  const daemon = await startDaemon(options);
+  assert.ok(daemon);
+  const reports = [];
+  const events = [];
+  let client = null;
+  try {
+    client = await connectDaemon({
+      onReport: (message) => reports.push(message),
+      onEvent: (message) => events.push(message),
+      onRenew: async () => {},
+      onClose: () => {},
+      onError: (error) => assert.fail(error.message),
+    }, options);
+    client.hello(["codex"]);
+    await waitFor(() => events.some((event) => event.type === "fetching" && event.active));
+    assert.deepEqual(reports, [], "no null report is sent while the first fetch is pending");
+    release();
+    await waitFor(() => reports.length > 0);
+    assert.deepEqual(reports[0].report.providers.map((provider) => provider.family), ["codex"]);
+  } finally {
+    release();
+    client?.close();
+    daemon.stop();
+  }
+});
+
+test("a failed first fetch is reported and a later successful fetch replaces it", async () => {
+  let attempts = 0;
+  const options = tempOptions({ tickMs: 20, collectFamily: async (family) => {
+    attempts += 1;
+    const fragment = fragmentFor(family);
+    if (attempts === 1) {
+      fragment.providers[0].ok = false;
+      fragment.providers[0].error = "fixture failure";
+    }
+    return fragment;
+  } });
+  const daemon = await startDaemon(options);
+  assert.ok(daemon);
+  const reports = [];
+  let client = null;
+  try {
+    client = await connectDaemon({
+      onReport: (message) => reports.push(message),
+      onEvent: () => {},
+      onRenew: async () => {},
+      onClose: () => {},
+      onError: (error) => assert.fail(error.message),
+    }, options);
+    client.hello(["codex"]);
+    await waitFor(() => reports.length > 0);
+    assert.equal(reports[0].report.providers[0].error, "fixture failure");
+    assert.equal(reports[0].fetchedAtMs.codex, undefined);
+    await waitFor(() => reports.some((message) => message.report.byFamily.codex[0].ok));
+    assert.equal(attempts, 2);
+    assert.equal(reports.at(-1).report.byFamily.codex[0].error, null);
+    assert.equal(typeof reports.at(-1).fetchedAtMs.codex, "number");
+  } finally {
+    client?.close();
+    daemon.stop();
+  }
+});
+
 test("an expired Pi token is renewed by a window before the daemon fetches", async () => {
   const options = tempOptions();
   writeAnthropicToken(options.authPath, Date.now() - 60_000);
