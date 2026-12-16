@@ -2,6 +2,47 @@
 
 All notable changes to this project will be documented in this file.
 
+## [calver-released]
+
+<!-- USER-EDITABLE SECTION START -->
+<!-- Add your curated release notes here. -->
+<!-- USER-EDITABLE SECTION END -->
+
+### 🚀 Features
+
+- *(omarchy)* Install the bar plugin from GitHub (closes #51)
+- Add pi-quota daemon owning the shared quota report
+- Fetch quota in the daemon and renew Pi tokens through windows
+- Connect /usage to the quota daemon and drop manual refresh
+- Quote pi's anthropic login for claude quota in the cli and daemon
+- Reconnect the quota daemon when the window loses its connection
+- Read claude usage windows from reply headers
+- Let pi windows push usage to the daemon
+- Read codex usage windows from stream headers
+- Restart the quota daemon when its build is out of date
+- Let headless pi windows push usage to the daemon
+
+### 🐛 Bug Fixes
+
+- Stop restarting the quota daemon after a drop without a report
+- Handle daemon cold starts without a cached report
+
+### 🚜 Refactor
+
+- Remove unreferenced code
+- Remove unreferenced functions and constants
+- Drop plainPalette in favour of ansiPalette with color off
+- Remove the extension's collectFamily dependency
+- Use the src helpers in the quota panel instead of copies
+- Have record.js pick the omarchy headline and binding windows
+- Pick the headline window where it is shown
+
+### 🧪 Testing
+
+- Stop test daemons when a connect fails
+- Remove unused imports
+
+
 ## [0.11.6] - 2026-11-03
 
 <!-- USER-EDITABLE SECTION START -->
